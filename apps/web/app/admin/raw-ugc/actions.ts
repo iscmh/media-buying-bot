@@ -40,7 +40,47 @@ import { requireAdmin } from '@/lib/admin-gate';
 
 const START_FRAME_POLL_MAX_ATTEMPTS = 10;
 const START_FRAME_POLL_WAIT_SECONDS = 20;
+/**
+ * Max consecutive `vidlab_transient` poll errors we'll swallow before
+ * giving up. VidLab's gateway occasionally 502/503s for a few seconds
+ * even when the underlying generation is healthy — a poll retry loop
+ * absorbs those so the admin doesn't see the whole submit bomb on a
+ * single blip. 3 retries at 3s/6s/12s backoff = up to 21s of cover.
+ */
+const POLL_TRANSIENT_RETRIES = 3;
+const POLL_TRANSIENT_BACKOFF_MS = [3_000, 6_000, 12_000];
 const CREATOR_UGC_MAX_PRICE_USD = 3.0;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+/**
+ * Retry a VidLab call on `vidlab_transient` only (gateway 5xx /
+ * network blip / "VidLab API is not reachable right now"). Any other
+ * VidLab error kind rethrows immediately so a real problem
+ * (unauthorized, insufficient_credit, invalid_input, content_policy,
+ * failed) surfaces to the admin instead of hiding behind backoff.
+ */
+async function withTransientRetry<T>(fn: () => Promise<T>): Promise<T> {
+  let attempt = 0;
+  while (true) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (
+        err instanceof VidlabClientError &&
+        err.kind === 'vidlab_transient' &&
+        attempt < POLL_TRANSIENT_RETRIES
+      ) {
+        await sleep(POLL_TRANSIENT_BACKOFF_MS[attempt] ?? 10_000);
+        attempt++;
+        continue;
+      }
+      throw err;
+    }
+  }
+}
 
 function resolveVidlabApiKey(): string {
   const key = process.env.VIDLAB_API_KEY;
@@ -124,25 +164,29 @@ export async function submitRawUgcAction(input: SubmitRawUgcInput): Promise<Subm
   // ───── Step 1: ugc-image-1 start frame ─────
   let startFrameUrl: string;
   try {
-    const { generation } = await submitVidlabGeneration({
-      userId,
-      apiKey,
-      model: VIDLAB_MODELS.UGC_IMAGE,
-      input: {
-        prompt: personaToImagePrompt(input),
-        aspect_ratio: '9:16',
-      },
-      maxCostUsd: 0.15,
-    });
+    const { generation } = await withTransientRetry(() =>
+      submitVidlabGeneration({
+        userId,
+        apiKey,
+        model: VIDLAB_MODELS.UGC_IMAGE,
+        input: {
+          prompt: personaToImagePrompt(input),
+          aspect_ratio: '9:16',
+        },
+        maxCostUsd: 0.15,
+      }),
+    );
 
     let resolvedUrl: string | null = null;
     for (let attempt = 0; attempt < START_FRAME_POLL_MAX_ATTEMPTS; attempt++) {
-      const gen = await pollVidlabGeneration({
-        userId,
-        apiKey,
-        generationId: generation.id,
-        waitSeconds: START_FRAME_POLL_WAIT_SECONDS,
-      });
+      const gen = await withTransientRetry(() =>
+        pollVidlabGeneration({
+          userId,
+          apiKey,
+          generationId: generation.id,
+          waitSeconds: START_FRAME_POLL_WAIT_SECONDS,
+        }),
+      );
       if (gen.status === 'failed') {
         return {
           ok: false,
@@ -179,19 +223,21 @@ export async function submitRawUgcAction(input: SubmitRawUgcInput): Promise<Subm
     const promptLine =
       `Creator UGC ad. Spoken verbatim by the creator shown in the reference image. ` +
       `Persona: ${input.ageRange} ${input.ethnicity} ${input.gender}, ${input.look.trim()}.`;
-    const run = await submitVidlabSystemRun({
-      userId,
-      apiKey,
-      system: VIDLAB_SYSTEMS.CREATOR_UGC,
-      prompt: promptLine,
-      mode: 'pipeline',
-      maxPriceUsd: CREATOR_UGC_MAX_PRICE_USD,
-      inputs: {
-        script: input.script.trim(),
-        images: [startFrameUrl],
-        aspect_ratio: '9:16',
-      },
-    });
+    const run = await withTransientRetry(() =>
+      submitVidlabSystemRun({
+        userId,
+        apiKey,
+        system: VIDLAB_SYSTEMS.CREATOR_UGC,
+        prompt: promptLine,
+        mode: 'pipeline',
+        maxPriceUsd: CREATOR_UGC_MAX_PRICE_USD,
+        inputs: {
+          script: input.script.trim(),
+          images: [startFrameUrl],
+          aspect_ratio: '9:16',
+        },
+      }),
+    );
     return {
       ok: true,
       videoId: run.id,
@@ -242,7 +288,7 @@ export async function checkRawUgcStatusAction(runId: string): Promise<CheckRawUg
   const { userId } = await requireAdmin();
 
   try {
-    const run = await readVidlabSystemRun({ userId, apiKey, runId });
+    const run = await withTransientRetry(() => readVidlabSystemRun({ userId, apiKey, runId }));
 
     if (run.status === 'failed' || run.status === 'cancelled') {
       return {
