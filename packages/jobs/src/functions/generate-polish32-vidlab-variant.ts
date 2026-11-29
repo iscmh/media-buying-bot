@@ -70,11 +70,17 @@ const IMAGE_POLL_MAX_ATTEMPTS = 12;
  * with 20s polls = 60 polls max. */
 const SYSTEM_RUN_POLL_MAX_ATTEMPTS = 60;
 const SYSTEM_RUN_POLL_INTERVAL_SECONDS = 20;
-/** Per-variant max_price_usd ceiling. A 60s Creator UGC run bills
- * ~$1.30 (6 × $0.20 clips + system overhead). $3 gives 2.3× headroom
- * for longer scripts; if the system would pass it, VidLab waits for
- * approval instead of charging over. */
-const CREATOR_UGC_MAX_PRICE_USD = 3.0;
+/**
+ * Approximate cost rollup for the per-variant meta patch. VidLab's
+ * system-run response doesn't include a final price, so we log an
+ * estimate. With media: 'fast' pinned to vidlab-video-flash ($0.02/s),
+ * a 60s ad = ~$1.20 of video. This is a telemetry estimate only — NOT
+ * a cap. The actual billed cost is visible in the VidLab dashboard
+ * and in the run's Credits row. Earlier use of this constant as a
+ * `max_price_usd` was removed in Polish-31.0.6 after SKILL.md line 163
+ * confirmed system-runs have no API-side cost cap.
+ */
+const CREATOR_UGC_ESTIMATED_COST_USD = 1.5;
 
 export interface Polish32VidlabVariantEventPayload {
   jobId: string;
@@ -260,7 +266,12 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
               `${entry.persona.ethnicity} ${entry.persona.gender}, ` +
               `${entry.persona.look}.`,
             mode: 'pipeline',
-            maxPriceUsd: CREATOR_UGC_MAX_PRICE_USD,
+            // media: 'fast' pins VidLab's internal video model to
+            // vidlab-video-flash ($0.02/sec) — otherwise `balanced` or
+            // `quality` default routes to Veo 3.1 or VidLab 2 at
+            // $0.20-0.22/sec and burns $15-20 per variant.
+            media: 'fast',
+            checkpoints: 'none',
             inputs: {
               script: entry.script,
               images: [startFrameUrl],
@@ -408,10 +419,10 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
       // ───── Step 7: Patch per-variant metadata on parent job row ─────
       // Cost accounting is approximate for Creator UGC because the
       // system doesn't return a final price. ugc-image-1 is known
-      // ($0.09); the CREATOR_UGC_MAX_PRICE_USD is the ceiling, actual
-      // is usually 1/2 to 2/3 of that. VidLab's own dashboard has the
-      // real number; here we log the reserved ceiling.
-      const variantCost = startFrameCostUsd + CREATOR_UGC_MAX_PRICE_USD;
+      // ($0.09); the Creator UGC estimate assumes media:'fast' pins
+      // vidlab-video-flash at $0.02/sec, so a 60s ad is ~$1.20. Actual
+      // billed cost is in the VidLab dashboard.
+      const variantCost = startFrameCostUsd + CREATOR_UGC_ESTIMATED_COST_USD;
       await guardedStepRun(step, `patch-meta-${stepSuffix}`, async () => {
         await patchMetadata(jobId, {
           [`polish32_var_${variantIndex}_status`]: 'completed',

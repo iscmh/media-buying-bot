@@ -273,6 +273,17 @@ export async function submitRawUgcAction(input: SubmitRawUgcInput): Promise<Subm
         system: VIDLAB_SYSTEMS.CREATOR_UGC,
         prompt: promptLine,
         mode: 'pipeline',
+        // Force the cheapest internal model (vidlab-video-flash, $0.02/sec).
+        // Without this, VidLab picks the default `balanced` or `quality` tier
+        // which can route to VidLab 2 ($0.221/sec) or Veo 3.1 ($0.20/sec) —
+        // that's how an 80-second clip burned $18.21 on 11/29/2026. On
+        // `fast`, 60s of talking-head = $1.20; even a 3-minute script
+        // tops out around $3.60.
+        media: 'fast',
+        // Belt-and-braces: pipeline mode already implies no checkpoints,
+        // but set checkpoints:'none' explicitly so a VidLab server-side
+        // regression on pipeline doesn't resurrect the frame/clip pauses.
+        checkpoints: 'none',
         inputs: {
           script: input.script.trim(),
           images: [startFrameUrl],
