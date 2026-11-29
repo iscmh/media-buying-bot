@@ -52,24 +52,12 @@ const POLL_TRANSIENT_RETRIES = 3;
 const POLL_TRANSIENT_BACKOFF_MS = [3_000, 6_000, 12_000];
 
 /**
- * Pre-flight balance ceiling. VidLab system runs have no API-side cost
- * cap (SKILL.md line 163: "A system run is the exception: it names no
- * price and asks for no yes to one; it bills the balance as it goes").
- * The only way to bound worst-case spend is to refuse to submit when
- * the balance is above this ceiling — the admin tops up to <=$20 before
- * each run, so a runaway Creator UGC can lose at most $20.
- *
- * Why $20 and not $5: Creator UGC for a 30-60s ad runs $5-10 in normal
- * conditions (per the 11/29/2026 production incident: a single run spent
- * $8.27). $20 is the "enough for one ad, plus headroom to finish" band.
- * Admin bumps to this ceiling; next run tops up again.
- *
- * The admin SEES the balance in the error message if they're over, so
- * they can top down (burn some on cheap test generations) or lower the
- * ceiling on the account. This isn't a hard-coded law — it's a safety
- * rail that's easy to override by tuning the ceiling.
+ * Minimum balance to attempt a Creator UGC run. Below $2 the start-frame
+ * ($0.09) succeeds but the Creator UGC pass stalls on insufficient_credit
+ * before producing anything useful — guard against submitting onto an
+ * empty account. No MAX ceiling: admin is spending their own money and
+ * doesn't need a nanny telling them $20.37 is one cent too many.
  */
-const MAX_SUBMIT_BALANCE_USD = 20.0;
 const MIN_SUBMIT_BALANCE_USD = 2.0;
 
 function sleep(ms: number): Promise<void> {
@@ -182,22 +170,12 @@ export async function submitRawUgcAction(input: SubmitRawUgcInput): Promise<Subm
   // already consumed the admin check above; re-call it cheaply.
   const { userId } = await requireAdmin();
 
-  // ───── Step 0: Balance pre-check ─────
-  // System runs have no API cost cap. The only defense against runaway
-  // spend on a single Creator UGC is to refuse to submit when the
-  // balance is above the MAX_SUBMIT_BALANCE_USD ceiling. The admin tops
-  // up to ≤$20 before each run; worst case one run can lose is $20.
+  // ───── Step 0: Balance sanity check ─────
+  // Only enforce the MIN — refuse to submit onto a near-empty account
+  // where the run would stall out partway. No MAX ceiling: whatever the
+  // admin funded the account with is their call to spend.
   try {
     const bal = await withTransientRetry(() => getVidlabBalance({ userId, apiKey }));
-    if (bal.deposits_paused) {
-      return {
-        ok: false,
-        errorMessage:
-          `VidLab reports deposits_paused: true on the account. Existing balance ` +
-          `($${bal.balance_usd.toFixed(2)}) still works, but add credit later at ` +
-          `https://vidlab.ai/credits when deposits reopen.`,
-      };
-    }
     if (bal.balance_usd < MIN_SUBMIT_BALANCE_USD) {
       return {
         ok: false,
@@ -207,25 +185,19 @@ export async function submitRawUgcAction(input: SubmitRawUgcInput): Promise<Subm
           `Creator UGC run. Add credit at https://vidlab.ai/credits.`,
       };
     }
-    if (bal.balance_usd > MAX_SUBMIT_BALANCE_USD) {
-      return {
-        ok: false,
-        errorMessage:
-          `VidLab balance is $${bal.balance_usd.toFixed(2)} — above the ` +
-          `$${MAX_SUBMIT_BALANCE_USD.toFixed(2)} ceiling. System runs have no ` +
-          `API cost cap; this limit bounds how much a single run can burn. ` +
-          `Lower the balance (run some cheap jobs) or raise MAX_SUBMIT_BALANCE_USD ` +
-          `in apps/web/app/admin/raw-ugc/actions.ts and redeploy.`,
-      };
+    if (bal.deposits_paused) {
+      // Not a blocker — existing balance still works. Noted for debugging.
+      console.warn(
+        `[raw-ugc] VidLab deposits_paused: true (balance $${bal.balance_usd.toFixed(2)})`,
+      );
     }
   } catch (err) {
-    if (err instanceof VidlabClientError) {
-      return { ok: false, errorMessage: `Balance pre-check failed (${err.kind}): ${err.message}` };
-    }
-    return {
-      ok: false,
-      errorMessage: `Balance pre-check crashed: ${err instanceof Error ? err.message : String(err)}`,
-    };
+    // Balance check is a nice-to-have, not a hard gate. If VidLab's
+    // /v1/balance is down, let the actual submit proceed — the user
+    // explicitly doesn't want a pre-check blocking their work.
+    console.warn(
+      `[raw-ugc] Balance pre-check skipped: ${err instanceof Error ? err.message : String(err)}`,
+    );
   }
 
   // ───── Step 1: ugc-image-1 start frame ─────
