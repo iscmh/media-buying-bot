@@ -31,6 +31,12 @@ import { generatePolish28VariationsUgc } from './generate-polish28-variations-ug
 // events, each handled by this worker in its own Inngest invocation.
 // Fixes the N≥2 Promise.all+step.sleep deadlock and unblocks bulk use.
 import { generatePolish28Variant } from './generate-polish28-variant';
+// Polish-31 PIVOT 2: VidLab Creator UGC variations. One key fronting
+// every model + VidLab's own UGC-tuned ones. Replaces the 4-BYOK wall
+// that blocked SaaS launch. Parent dispatches per-variant events to
+// `generate-polish32-vidlab-variant`.
+import { generatePolish32VidlabVariations } from './generate-polish32-vidlab-variations';
+import { generatePolish32VidlabVariant } from './generate-polish32-vidlab-variant';
 // Polish-29.0.6 Commit 115: Seedance credit-backed video generation
 // via useapi.net → Dreamina. First credits-mode worker end-to-end;
 // wraps the tested seedance-credit-flow helper.
@@ -171,6 +177,9 @@ export const functions = [
   generatePolish30OmniVariations,
   // Polish-30.0.0 Commit 172: HeyGen Video 1.0 UGC variations worker.
   generatePolish31HeygenVideo,
+  // Polish-31 PIVOT 2: VidLab Creator UGC variations + per-variant sub-worker.
+  generatePolish32VidlabVariations,
+  generatePolish32VidlabVariant,
   // Phase 4 launch.
   metaAdLauncher,
   // Phase 5 — kill / scale loop.
