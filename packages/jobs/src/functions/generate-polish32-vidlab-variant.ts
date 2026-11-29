@@ -36,6 +36,7 @@
  */
 import { Buffer } from 'node:buffer';
 import {
+  callVidlabChat,
   submitVidlabGeneration,
   pollVidlabGeneration,
   VidlabClientError,
@@ -163,60 +164,160 @@ function countWords(s: string): number {
  * Returns at least 1 chunk; caps at MAX_CLIPS_PER_VARIANT by greedily
  * merging trailing short chunks (budget safety).
  */
+/**
+ * Claude pre-pass that rewrites the admin's raw script into N dense
+ * ~22-word sentences — each sentence becomes exactly ONE clip. No
+ * mid-word cuts, no under-fills, no scene-description leakage (the
+ * B-roll trigger in 31.0.21 / Creator UGC runs).
+ *
+ * The prompt tells Claude to:
+ *   - Keep the meaning and selling points intact
+ *   - Rewrite in first-person spoken speech (never third-person,
+ *     never scene direction)
+ *   - Target 20-24 words per sentence
+ *   - Use natural conversational filler ("like", "y'know", "I'm
+ *     telling you") to pack density without sounding robotic
+ *   - Strip dramatic language, ellipses, dashes, pause words
+ *   - Return just the rewritten script, nothing else
+ *
+ * Runs through callVidlabChat so no Anthropic BYOK needed — same
+ * VIDLAB_API_KEY. Cost: ~500 tokens in + 400 out on claude-fable-5.2
+ * = ~$0.02 per rewrite. Negligible compared to the $2-3 ad.
+ *
+ * On any error, returns the original script unchanged so the worker
+ * degrades gracefully instead of blocking the whole admin flow.
+ */
+async function rewriteScriptForDenseDelivery(input: {
+  userId: string;
+  apiKey: string;
+  rawScript: string;
+  jobId?: string;
+}): Promise<{ script: string; rewrote: boolean; reason?: string }> {
+  try {
+    const resp = await callVidlabChat({
+      userId: input.userId,
+      apiKey: input.apiKey,
+      model: 'claude-fable-5.2',
+      maxTokens: 1500,
+      temperature: 0.4,
+      generationJobId: input.jobId,
+      messages: [
+        {
+          role: 'system',
+          content:
+            'You rewrite UGC ad scripts for a 10-second-per-clip talking-head video generator. Your rewrites MUST follow these rules:\n' +
+            '1. Keep the original meaning and every selling point.\n' +
+            '2. First-person spoken speech only. Never third-person. Never scene direction. Never words like "look", "see", "watch", "here is", "imagine", "the camera" — those trigger B-roll in the video generator.\n' +
+            '3. Every sentence must be 20 to 24 words. Not fewer, not more.\n' +
+            '4. Pack density with natural conversational filler ("like", "y\'know", "I\'m telling you", "basically", "literally") so each sentence FULLY fills the 10-second slot. Under-filled sentences trigger dramatic sighs in the generator.\n' +
+            '5. NO ellipses, NO em-dashes, NO "..." — the generator reads them as 2-second pauses.\n' +
+            '6. NO dramatic language ("whoa", "wow", "oh my god", "incredible") — those get theatrical emphasis beats.\n' +
+            '7. Rapid-fire delivery vibe: back-to-back declarative hooks, each a complete thought.\n' +
+            '8. Output ONLY the rewritten script, no preamble, no explanation, no quotes around it. Just the sentences, separated by periods.',
+        },
+        {
+          role: 'user',
+          content: `Rewrite this UGC ad script by the rules above. Return just the rewritten script:\n\n${input.rawScript}`,
+        },
+      ],
+    });
+    const text = resp.choices?.[0]?.message?.content;
+    if (typeof text === 'string' && text.trim().length > 20) {
+      return { script: text.trim(), rewrote: true };
+    }
+    return {
+      script: input.rawScript,
+      rewrote: false,
+      reason: 'Claude rewrite returned empty / too-short content — falling back to raw',
+    };
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    console.warn(`[polish32-vidlab-variant] rewrite failed, using raw: ${reason}`);
+    return { script: input.rawScript, rewrote: false, reason };
+  }
+}
+
+/**
+ * Chunker. After the Claude rewrite every sentence is already 20-24
+ * words → one sentence = one clip. We split on sentence boundaries,
+ * strip only the sentence-internal punctuation (NOT the terminators
+ * between chunks — those matter for the split), and emit one chunk
+ * per sentence. If the rewrite failed, this still works on the raw
+ * script but may produce uneven chunks.
+ */
 function chunkScriptForVidlabFlash(script: string): string[] {
   const trimmed = script.trim();
   if (!trimmed) return [];
 
-  // WORD-COUNT-BALANCED split (not sentence-boundary). Every clip in
-  // vidlab-video-flash Talking Video is exactly 10 seconds long —
-  // padding = sighs, so we MUST fill every chunk evenly. The previous
-  // sentence-boundary chunker (31.0.10 → 31.0.20) could leave a tail
-  // chunk at 8-15 words, which the model would stretch to 10s with
-  // dramatic silence. Switching to raw word-count slicing with an
-  // EVEN distribution target kills the under-fill problem.
-  //
-  // Trade-off: chunks may start/end mid-sentence. The flattening-step
-  // below strips punctuation inside each chunk anyway, so the TTS just
-  // reads the words in order — a mid-sentence boundary sounds natural
-  // if the model keeps its momentum across the clip join (which the
-  // ffmpeg trim-end 0.4s eliminates the breath at).
-  //
-  // Algorithm:
-  //   totalWords = N
-  //   clipCount = ceil(N / TARGET_WORDS_PER_CLIP)   (= densest packing)
-  //   wordsPerClip = ceil(N / clipCount)            (even distribution)
-  //   slice the word array in wordsPerClip strides
-  const allWords = trimmed.split(/\s+/).filter(Boolean);
-  const totalWords = allWords.length;
-  if (totalWords === 0) return [];
+  // Sentence split: match one or more terminal punctuation chars.
+  // Fallback: if no terminators, treat the whole input as one sentence.
+  const sentenceMatches = trimmed.match(/[^.!?]+[.!?]+/g);
+  const rawSentences =
+    sentenceMatches && sentenceMatches.length > 0
+      ? sentenceMatches.map((s) => s.trim()).filter(Boolean)
+      : [trimmed];
 
-  const clipCount = Math.min(
-    MAX_CLIPS_PER_VARIANT,
-    Math.max(1, Math.ceil(totalWords / TARGET_WORDS_PER_CLIP)),
-  );
-  const wordsPerClip = Math.ceil(totalWords / clipCount);
-
+  // If the rewrite didn't run (fallback path), greedily pack sentences
+  // to the TARGET_WORDS_PER_CLIP so we don't ship half-empty clips.
+  // After a successful rewrite each sentence IS already near-target
+  // and this loop produces one chunk per sentence.
   const chunks: string[] = [];
-  for (let i = 0; i < totalWords; i += wordsPerClip) {
-    chunks.push(allWords.slice(i, i + wordsPerClip).join(' '));
+  let current: string[] = [];
+  let currentWords = 0;
+  for (const sentence of rawSentences) {
+    const sw = countWords(sentence);
+    // Giant sentence: flush buffer, then word-slice to the 25-word cap.
+    if (sw > 25) {
+      if (current.length > 0) {
+        chunks.push(current.join(' '));
+        current = [];
+        currentWords = 0;
+      }
+      const words = sentence.split(/\s+/).filter(Boolean);
+      for (let i = 0; i < words.length; i += TARGET_WORDS_PER_CLIP) {
+        chunks.push(words.slice(i, i + TARGET_WORDS_PER_CLIP).join(' '));
+      }
+      continue;
+    }
+    if (currentWords + sw > TARGET_WORDS_PER_CLIP && current.length > 0) {
+      chunks.push(current.join(' '));
+      current = [];
+      currentWords = 0;
+    }
+    current.push(sentence);
+    currentWords += sw;
+  }
+  if (current.length > 0) chunks.push(current.join(' '));
+
+  // Merge any tail chunk under MIN_WORDS_PER_TAIL into its predecessor
+  // if it stays under the 25-word cap. Only relevant on the rewrite-
+  // failed fallback path — after a successful rewrite tails are already
+  // target-sized.
+  while (chunks.length > 1) {
+    const lastIdx = chunks.length - 1;
+    const lastWords = countWords(chunks[lastIdx]!);
+    const prevWords = countWords(chunks[lastIdx - 1]!);
+    if (lastWords < MIN_WORDS_PER_TAIL && prevWords + lastWords <= 25) {
+      chunks[lastIdx - 1] = chunks[lastIdx - 1] + ' ' + chunks[lastIdx];
+      chunks.pop();
+    } else {
+      break;
+    }
   }
 
-  // Suppress unused-var lint and surface the knob in the file for the
-  // next engineer. Tail merging is no longer needed because word-count
-  // balancing guarantees no under-fill by more than 1 word.
-  void MIN_WORDS_PER_TAIL;
+  // Enforce MAX_CLIPS cap.
+  while (chunks.length > MAX_CLIPS_PER_VARIANT) {
+    const last = chunks.pop()!;
+    chunks[chunks.length - 1] = chunks[chunks.length - 1] + ' ' + last;
+  }
 
-  // Strip internal punctuation per chunk — the TTS model uses commas,
-  // periods, ellipses and exclamation marks as pause cues. Removing
-  // them forces the model to speak the chunk as one unbroken run-on.
-  // Single trailing period lets it close the utterance cleanly.
-  return chunks.map((c) => {
-    const stripped = c
-      .replace(/[.!?;:,]+/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    return stripped.endsWith('.') ? stripped : stripped + '.';
-  });
+  // Keep natural sentence punctuation this time — removing it in 31.0.18-21
+  // helped TTS pacing slightly but made the chunks look like scene
+  // descriptions to the video generator (B-roll trigger). With the Claude
+  // rewrite now producing dense first-person sentences, the natural
+  // punctuation AT sentence boundaries actually helps VidLab identify
+  // the text as speech rather than scene direction.
+  return chunks.map((c) => c.trim());
 }
 
 function personaToImagePrompt(persona: Polish28VariationEntry['persona']): string {
@@ -350,9 +451,35 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
         );
       }
 
-      // ───── Step 3: Chunk the script ─────
+      // ───── Step 2.5: Claude pre-pass — rewrite into dense 20-24-word sentences ─────
+      // Addresses the 31.0.21 regression: word-count-balanced chunking
+      // cut through mid-sentence, confusing the generator into B-roll and
+      // incoherent delivery. Correct fix is to produce ALREADY-well-sized
+      // sentences before the chunker, so sentence-boundary splitting
+      // yields complete-thought chunks that are near-full on word count
+      // too. Rewrite falls back to the raw script on any error.
+      const rewriteResult = await guardedStepRun(step, `rewrite-script-${stepSuffix}`, async () => {
+        const apiKey = resolveVidlabApiKey();
+        const r = await rewriteScriptForDenseDelivery({
+          userId,
+          apiKey,
+          rawScript: entry.script,
+          jobId,
+        });
+        return safeInngestStepReturn({
+          script: r.script,
+          rewrote: r.rewrote,
+          reason: r.reason ?? null,
+        });
+      });
+      console.log(
+        `[polish32-vidlab-variant] v${variantIndex} rewrite ${rewriteResult.rewrote ? 'OK' : 'SKIPPED'} ` +
+          `(${rewriteResult.reason ?? 'ok'})`,
+      );
+
+      // ───── Step 3: Chunk the (rewritten) script ─────
       const chunks = await guardedStepRun(step, `chunk-script-${stepSuffix}`, async () => {
-        const cleanScript = sanitizeScriptForTightDelivery(entry.script);
+        const cleanScript = sanitizeScriptForTightDelivery(rewriteResult.script);
         const split = chunkScriptForVidlabFlash(cleanScript);
         if (split.length === 0) {
           throw new Error(`variant ${variantIndex} script empty after sanitize`);
