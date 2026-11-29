@@ -1,7 +1,6 @@
 'use server';
 
 import {
-  approveVidlabSystemRun,
   pollVidlabGeneration,
   readVidlabSystemRun,
   submitVidlabGeneration,
@@ -312,30 +311,23 @@ export async function checkRawUgcStatusAction(runId: string): Promise<CheckRawUg
             : ''),
       };
     }
-    // Pipeline-mode runs still pause on the quote-approval checkpoint
-    // (VidLab holds ~50 credits for the run's total quote until approved).
-    // Admin page intent: no human in the loop, max_price_usd=$3 ceiling
-    // set at submit — auto-approve with runRest so the run carries on to
-    // completion. One approve call per quote checkpoint; status flips to
-    // running on the next poll.
+    // ───── DO NOT AUTO-APPROVE ─────
+    // Polish-31.0.4 tried auto-approving needs_approval with runRest=true
+    // and max_price_usd=$3 set at submit; VidLab blew past the $3 ceiling
+    // to $8.27 on a single run anyway. Either max_price_usd doesn't apply
+    // to system runs, or runRest bypasses it. Until we understand VidLab's
+    // cost model, surface the needs_approval state to the admin so they
+    // approve manually in VidLab's own UI where the live quote is shown.
     if (run.status === 'needs_approval') {
-      try {
-        await withTransientRetry(() =>
-          approveVidlabSystemRun({ userId, apiKey, runId, runRest: true }),
-        );
-      } catch (err) {
-        // Non-fatal — next poll tries again. But surface a non-transient
-        // approve error (e.g. insufficient_credit at approval time) so the
-        // admin doesn't sit watching forever.
-        if (err instanceof VidlabClientError && err.kind !== 'vidlab_transient') {
-          return {
-            ok: false,
-            status: 'failed',
-            errorMessage: `Auto-approve failed (${err.kind}): ${err.message}`,
-          };
-        }
-      }
-      return { ok: true, status: 'processing' };
+      return {
+        ok: false,
+        status: 'failed',
+        errorMessage:
+          `Creator UGC paused at a quote checkpoint (run ${runId}). ` +
+          `Open https://vidlab.ai/runs/${runId} to review the quote and approve ` +
+          `manually. Auto-approve is disabled after a runaway spend incident; ` +
+          `quote-before-approve support is being added.`,
+      };
     }
     if (run.status === 'succeeded') {
       const videoUrl = run.output?.videos?.[0]?.url;

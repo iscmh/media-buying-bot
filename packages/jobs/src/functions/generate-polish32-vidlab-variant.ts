@@ -34,7 +34,6 @@
  */
 import { Buffer } from 'node:buffer';
 import {
-  approveVidlabSystemRun,
   submitVidlabGeneration,
   pollVidlabGeneration,
   submitVidlabSystemRun,
@@ -336,34 +335,20 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
           finalVideoUrl = pollResult.videoUrl;
           break;
         }
-        // needs_approval: pipeline mode DOES still pause on the quote-
-        // approval checkpoint (VidLab holds ~50 credits for the run's
-        // total until a human approves). We set max_price_usd=$3 at
-        // submit so the ceiling's already enforced — auto-approve with
-        // runRest so the run carries on autonomously. One approve per
-        // quote checkpoint; status flips to running on the next poll.
+        // needs_approval: DO NOT AUTO-APPROVE. Polish-31.0.4 tried
+        // runRest=true + max_price_usd=$3 as a safety net; VidLab blew
+        // past the $3 ceiling to $8.27 on a single run in production.
+        // Until the cost model is understood, fail-fast with the run id
+        // so the operator can approve manually in VidLab's UI where the
+        // real quote is visible. Inngest will fire the variant.completed
+        // event with status=failed via the catch handler at the bottom.
         if (pollResult.status === 'needs_approval') {
-          await guardedStepRun(step, `approve-creator-ugc-${stepSuffix}-${attempt}`, async () => {
-            const apiKey = resolveVidlabApiKey();
-            try {
-              await approveVidlabSystemRun({
-                userId,
-                apiKey,
-                runId: systemRunSubmit.runId,
-                runRest: true,
-              });
-              return safeInngestStepReturn({ approved: true });
-            } catch (err) {
-              const message = err instanceof VidlabClientError ? err.message : String(err);
-              throw new Error(`approve-creator-ugc: ${message}`);
-            }
-          });
-          // Short sleep so the server registers the approval before the
-          // next poll (VidLab's state machine takes a beat to flip to
-          // running after approve). No poll-interval wait — the approve
-          // itself just happened.
-          await step.sleep(`post-approve-${stepSuffix}-${attempt}`, '5s');
-          continue;
+          throw new Error(
+            `variant ${variantIndex} Creator UGC paused at a quote checkpoint ` +
+              `(run ${systemRunSubmit.runId}). Auto-approve disabled after a ` +
+              `runaway spend incident. Open https://vidlab.ai/runs/${systemRunSubmit.runId} ` +
+              `to review and approve manually.`,
+          );
         }
         // queued / running / needs_input (without error) — sleep and retry.
         await step.sleep(
