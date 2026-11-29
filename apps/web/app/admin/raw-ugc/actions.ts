@@ -164,8 +164,24 @@ export async function submitRawUgcAction(input: SubmitRawUgcInput): Promise<Subm
     script: input.script.trim(),
   };
 
+  // Hard-fail if the Inngest event key isn't set in production. Without
+  // it, inngest.send() in the Node SDK is a silent no-op that posts to
+  // a non-existent local dev server and returns success — exactly the
+  // "Inngest dashboard shows nothing" symptom the user saw on 31.0.12.
+  if (!process.env.INNGEST_EVENT_KEY && process.env.NODE_ENV === 'production') {
+    return {
+      ok: false,
+      errorMessage:
+        'INNGEST_EVENT_KEY is not set on this deployment. Without it, Inngest ' +
+        'events are silently dropped. Add it in Vercel (Settings → Environment ' +
+        'Variables → INNGEST_EVENT_KEY = evt_prod_... from Inngest dashboard ' +
+        '→ Manage → Keys) and redeploy.',
+    };
+  }
+
+  let eventIds: string[] = [];
   try {
-    await inngest.send({
+    const result = await inngest.send({
       name: 'generation/polish32-vidlab-variant.requested',
       data: {
         jobId,
@@ -175,11 +191,44 @@ export async function submitRawUgcAction(input: SubmitRawUgcInput): Promise<Subm
         aspectRatio: '9:16',
       },
     });
+    eventIds = result.ids ?? [];
+    console.log(
+      `[admin/raw-ugc] dispatched polish32-vidlab-variant.requested ` +
+        `jobId=${jobId} eventIds=${JSON.stringify(eventIds)}`,
+    );
   } catch (err) {
-    return {
-      ok: false,
-      errorMessage: `Inngest dispatch failed: ${err instanceof Error ? err.message : String(err)}`,
-    };
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`[admin/raw-ugc] inngest.send failed: ${msg}`);
+    return { ok: false, errorMessage: `Inngest dispatch failed: ${msg}` };
+  }
+
+  // Persist the Inngest event id into the job's metadata so the admin
+  // can search for it in the Inngest dashboard if the worker never runs.
+  if (eventIds.length > 0) {
+    try {
+      await db
+        .update(schema.generationJobs)
+        .set({
+          metadata: {
+            admin_raw_ugc: true,
+            source: 'admin/raw-ugc',
+            polish32_persona_input: {
+              gender: input.gender,
+              age_range: input.ageRange,
+              ethnicity: input.ethnicity,
+              look: input.look.trim(),
+            },
+            polish32_script_input: input.script.trim(),
+            inngest_event_ids: eventIds,
+            inngest_dispatched_at: new Date().toISOString(),
+          },
+        })
+        .where(eq(schema.generationJobs.id, jobId));
+    } catch (err) {
+      console.warn(
+        `[admin/raw-ugc] could not persist inngest_event_ids: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   return {
