@@ -95,13 +95,30 @@ const PER_CLIP_DURATION_SECONDS = 10.0;
 const TARGET_WORDS_PER_CLIP = 24;
 const MIN_WORDS_PER_TAIL = 15;
 
-/** How much to trim from the END of each clip before concatenating.
- * vidlab-video-flash ends each 10s clip with a natural breath/pause
- * beat (~0.3-0.5s). Chopping 0.4s off before concat kills the
- * boundary sighs the user flagged in 31.0.10. The FIRST clip keeps
- * its own start (natural intro); the LAST clip keeps its own end
- * (natural outro) — only inner joins are trimmed. */
-const BOUNDARY_TRIM_END_SECONDS = 0.4;
+/**
+ * How much to trim from the END of EVERY clip (including the last).
+ *
+ * vidlab-video-flash always fills 10 seconds. Even at dense 24-word
+ * chunks, the model reserves the last ~1-1.5s for an "end of thought"
+ * beat: mouth closes, breath, slight head-reset pose. That's the sigh
+ * the user kept flagging across 31.0.10 → 31.0.22.
+ *
+ * Can't eliminate it at the model layer — it's an inherent output
+ * characteristic. Two choices: (a) accept it, (b) trim it off.
+ *
+ * 31.0.23 strategy: Claude rewrites each sentence to end with a 2-3
+ * word THROWAWAY FILLER TAIL ("honestly bro", "for real", "y'know
+ * what I mean"). That filler fills the last ~1.2s of the clip with
+ * actual SPOKEN WORDS instead of a sigh. Then we trim 1.2s off every
+ * clip's end — the filler gets chopped along with any residual sigh,
+ * leaving a clean cut at the content boundary.
+ *
+ * Why apply to the last clip too: user said "at the end of each 10
+ * sec clip it stops and sighs" — they explicitly want this gone on
+ * the FINAL clip too. Previous "preserve natural outro" was wrong
+ * because the natural outro IS the sigh.
+ */
+const BOUNDARY_TRIM_END_SECONDS = 1.2;
 
 /** Hard safety cap on total clips per variant. Protects balance in
  * the unlikely case a Claude-generated PSYWAR script runs on forever.
@@ -205,19 +222,29 @@ async function rewriteScriptForDenseDelivery(input: {
         {
           role: 'system',
           content:
-            'You rewrite UGC ad scripts for a 10-second-per-clip talking-head video generator. Your rewrites MUST follow these rules:\n' +
+            'You rewrite UGC ad scripts for a 10-second-per-clip talking-head video generator. The generator ALWAYS fills exactly 10 seconds per sentence and inserts a dramatic "end of thought" sigh at the tail of every clip unless the text runs all the way to the end. Your rewrites must prevent that sigh by packing density AND adding a throwaway filler tail every sentence.\n' +
+            '\n' +
+            'RULES:\n' +
             '1. Keep the original meaning and every selling point.\n' +
             '2. First-person spoken speech only. Never third-person. Never scene direction. Never words like "look", "see", "watch", "here is", "imagine", "the camera" — those trigger B-roll in the video generator.\n' +
-            '3. Every sentence must be 20 to 24 words. Not fewer, not more.\n' +
-            '4. Pack density with natural conversational filler ("like", "y\'know", "I\'m telling you", "basically", "literally") so each sentence FULLY fills the 10-second slot. Under-filled sentences trigger dramatic sighs in the generator.\n' +
-            '5. NO ellipses, NO em-dashes, NO "..." — the generator reads them as 2-second pauses.\n' +
-            '6. NO dramatic language ("whoa", "wow", "oh my god", "incredible") — those get theatrical emphasis beats.\n' +
-            '7. Rapid-fire delivery vibe: back-to-back declarative hooks, each a complete thought.\n' +
-            '8. Output ONLY the rewritten script, no preamble, no explanation, no quotes around it. Just the sentences, separated by periods.',
+            '3. Every sentence MUST be 22 to 25 words total.\n' +
+            '4. Every sentence MUST END with a 2-4 word throwaway filler tail that will be trimmed off in post. Pick one per sentence, vary across the script so it does not feel repetitive:\n' +
+            '     "honestly bro" · "for real though" · "y\'know what I mean" · "I\'m telling you" · "trust me on this" · "no cap" · "I swear" · "it\'s crazy" · "that\'s the thing" · "like for real" · "I\'m serious".\n' +
+            '   The filler goes AT THE END of the sentence, NOT in the middle. The content ends, then the filler.\n' +
+            '5. The actual message (the content before the filler tail) should be 18-21 words of real selling content. The filler tail adds 2-4 more words to hit the 22-25 total.\n' +
+            '6. Pack density with natural conversational words ("like", "y\'know", "basically", "literally") inside the content too so each sentence reads at full conversational pace and fills the 10 seconds.\n' +
+            '7. NO ellipses, NO em-dashes, NO "..." — the generator reads them as 2-second pauses.\n' +
+            '8. NO dramatic language ("whoa", "wow", "oh my god", "incredible") — those get theatrical emphasis beats.\n' +
+            '9. Rapid-fire delivery: back-to-back declarative hooks, each a complete thought.\n' +
+            '10. Output ONLY the rewritten script, no preamble, no explanation, no quotes around it. Just the sentences, each ending with a period.\n' +
+            '\n' +
+            'EXAMPLE — good output format:\n' +
+            '  Input: "I tried this new serum for three weeks and my skin cleared up completely."\n' +
+            '  Output: "Okay so I tried this new serum for like three straight weeks and my skin literally cleared up completely honestly bro. Everyone at work has been asking me what my routine is and I\'m like I just use this one product for real though."',
         },
         {
           role: 'user',
-          content: `Rewrite this UGC ad script by the rules above. Return just the rewritten script:\n\n${input.rawScript}`,
+          content: `Rewrite this UGC ad script by the rules above. Every sentence must end with a 2-4 word throwaway filler tail. Return just the rewritten script:\n\n${input.rawScript}`,
         },
       ],
     });
@@ -597,10 +624,12 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
       }
 
       // ───── Step 6: Download all clips + trim+concat + upload ─────
-      // Single Inngest step so the Buffer[] never crosses a step return
-      // (would blow up at serialize time on multi-MB content). The
-      // trimEnd:0.4 chops the breath beat off every INNER boundary;
-      // first clip keeps its own start, last clip keeps its own end.
+      // Single Inngest step so the Buffer[] never crosses a step return.
+      // trimEnd:1.2 chops the "throwaway filler tail" + any residual
+      // sigh from EVERY clip including the last — Claude's rewrite in
+      // Step 2.5 appended a 2-4 word disposable phrase to each sentence
+      // SPECIFICALLY to be trimmed here. Net effect: clean 8.8s of
+      // actual content per clip, no sighs, no dramatic beats.
       const uploaded = await guardedStepRun(step, `concat-and-upload-${stepSuffix}`, async () => {
         const bufs: Array<{
           buffer: Buffer;
@@ -614,17 +643,13 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
             throw new Error(`Download clip ${i} failed: HTTP ${res.status}`);
           }
           const buffer = Buffer.from(await res.arrayBuffer());
-          const isLast = i === clipVideoUrls.length - 1;
           bufs.push({
             buffer,
-            // Trim the end of every clip EXCEPT the last so the
-            // final ad's outro beat is preserved.
-            ...(isLast
-              ? {}
-              : {
-                  trimEnd: BOUNDARY_TRIM_END_SECONDS,
-                  inputDurationSeconds: PER_CLIP_DURATION_SECONDS,
-                }),
+            // Trim the throwaway filler tail + "end of thought" beat
+            // from EVERY clip including the last. User explicitly
+            // flagged that the final clip's sigh is a problem too.
+            trimEnd: BOUNDARY_TRIM_END_SECONDS,
+            inputDurationSeconds: PER_CLIP_DURATION_SECONDS,
           });
         }
         const concat = await trimAndConcatVideos(bufs);
