@@ -10,25 +10,32 @@ const nextConfig = {
   experimental: {
     // Allow Next to compile workspace packages on the fly.
     externalDir: true,
-    // Polish-31.0.15: @ffmpeg-installer bundling for /api/inngest ONLY.
+    // Polish-31.0.16: @ffmpeg-installer bundling for /api/inngest.
     //
-    // pnpm monorepo layout puts the binary at
-    //   <repo>/node_modules/.pnpm/@ffmpeg-installer+linux-x64@*/node_modules/@ffmpeg-installer/linux-x64/ffmpeg
-    // which is TWO levels up from apps/web. Next's default tracing root
-    // is the app directory (apps/web) — it won't look outside, even with
-    // outputFileTracingIncludes, because the glob is resolved from the
-    // tracing root. We widen the root to the monorepo so the include
-    // glob can reach the pnpm-hoisted @ffmpeg-installer packages.
+    // Three pieces required for this to work on Vercel + pnpm monorepo:
     //
-    // 31.0.14 missed this: the include matched the wrong path and Vercel
-    // shipped the function without the binary. Symptom: "ffmpeg binary
-    // 'ffmpeg' not found on PATH" — same error even after bundling was
-    // "enabled".
+    // 1. serverComponentsExternalPackages — tells Next's webpack to
+    //    leave `@ffmpeg-installer/ffmpeg` as a RUNTIME require instead
+    //    of trying to bundle it (webpack can't inline native binaries;
+    //    without this the function build "succeeds" but the require
+    //    resolves to a broken/stripped stub).
     //
-    // @ffmpeg-installer/ffmpeg's index.js resolves <osArch>/ffmpeg from
-    // its own module path at runtime; both the loader (@ffmpeg-installer/
-    // ffmpeg) AND the platform package (@ffmpeg-installer/linux-x64) need
-    // to be traced in.
+    // 2. outputFileTracingRoot — widen the trace root to the monorepo.
+    //    Without this, Next's tracer only looks inside apps/web and
+    //    misses pnpm's hoisted packages at the repo root.
+    //
+    // 3. outputFileTracingIncludes — explicitly ship the pnpm-store
+    //    directories for BOTH the wrapper package (@ffmpeg-installer/
+    //    ffmpeg) AND the platform binary package (@ffmpeg-installer/
+    //    linux-x64 — an optionalDependency pnpm resolves separately).
+    //    Glob version-wildcards so a lockfile bump doesn't break.
+    //
+    // 31.0.14 only did piece 3 with the wrong path. 31.0.15 fixed the
+    // path but missed piece 1 — Next's webpack was still mangling the
+    // require. 31.0.16 completes the set AND adds @ffmpeg-installer as
+    // a direct apps/web dep so the symlink at
+    //   apps/web/node_modules/@ffmpeg-installer/ffmpeg
+    // exists and Next's module resolver can find it the normal way.
     //
     // Scope kept to /api/inngest/** so the SSR / server-action / other
     // API routes don't pay the ~78MB cost per function.
@@ -39,6 +46,7 @@ const nextConfig = {
         '../../node_modules/.pnpm/@ffmpeg-installer+linux-x64@*/**/*',
       ],
     },
+    serverComponentsExternalPackages: ['@ffmpeg-installer/ffmpeg'],
   },
   transpilePackages: ['@mbb/shared', '@mbb/db', '@mbb/jobs', '@mbb/meta-api', '@mbb/ai-providers'],
   eslint: {
