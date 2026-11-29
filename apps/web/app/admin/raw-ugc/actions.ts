@@ -1,80 +1,75 @@
 'use server';
 
-import { Buffer } from 'node:buffer';
 import {
-  checkHeygenAvatarIvStatus,
-  cloneCharacterReferenceImage,
-  composeNanoBananaCharacterClonePrompt,
-  fetchHeygenVoices,
-  matchHeygenVoiceForPersona,
-  submitHeygenAvatarIvGeneration,
-  uploadHeygenImageAsset,
-  type HeygenVoice,
+  pollVidlabGeneration,
+  readVidlabSystemRun,
+  submitVidlabGeneration,
+  submitVidlabSystemRun,
+  VidlabClientError,
+  VIDLAB_MODELS,
+  VIDLAB_SYSTEMS,
+  type VidlabGeneration,
 } from '@mbb/ai-providers';
-import { getDb, schema } from '@mbb/db';
-import { decryptSecret } from '@mbb/db';
 import { requireAdmin } from '@/lib/admin-gate';
-import { and, eq, isNull } from 'drizzle-orm';
 
 /**
- * Polish-30.0.15 Commit 187: admin-only raw UGC generator rewired to
- * the Avatar IV + Nano Banana Pro flow. The pre-Polish-27 version
- * targeted MakeUGC which is deprecated; this version mirrors what
- * polish28_variations_ugc does per-variant but drives the inputs
- * (persona + script) from the admin's form instead of a Claude batch.
+ * Polish-31 PIVOT 3: admin-only raw UGC generator rewired onto VidLab.
  *
- * Flow:
- *   1. Admin picks persona (gender, age bucket, ethnicity, look text) and
- *      writes a script.
- *   2. Server action loads admin's own BYOK (Gemini + HeyGen) from the
- *      right table — gemini lives in tool_connections, heygen lives in
- *      ai_provider_connections (same split loadDecryptedKeys uses).
- *   3. Nano Banana Pro renders a character still from persona.look.
- *   4. Upload still to HeyGen as asset_id.
- *   5. Fetch HeyGen voice roster → matchHeygenVoiceForPersona scores and
- *      picks a voice (same scoring matcher as the automated pipeline).
- *   6. Submit Avatar IV with image_key + script + voice_id.
- *   7. Return video_id.
+ * Replaces the Commit-187 Avatar IV + Nano Banana + HeyGen-voice-match
+ * flow (3 BYOK keys) with VidLab's Creator UGC system (1 shared env
+ * var). Admin picks persona + writes a script → server runs:
  *
- * Client polls checkRawUgcStatusAction every ~5s until completed/failed.
+ *   1. `ugc-image-1` generation to make the persona-locked start frame
+ *      from the look + age + gender + ethnicity description. Polled
+ *      inline here because image-gen typically finishes in 10-30s and
+ *      we want the Creator UGC submit to go in the same request.
+ *   2. `POST /v1/system-runs` with system=creator-ugc, pipeline mode,
+ *      the verbatim script, the start-frame image, max_price_usd=$3.
+ *      VidLab chains 10s clips internally — the script length sets
+ *      the video length, no upstream cap.
+ *   3. Returns the system run id (surfaced as `videoId` to keep the
+ *      existing client component shape untouched). Client polls
+ *      checkRawUgcStatusAction every ~5s; it maps the system run
+ *      statuses back to the three buckets the UI expects:
+ *      processing | completed | failed.
+ *
+ * Why env-var key (not per-admin BYOK): this page is admin-only, used
+ * to pump ads off the shared SaaS account. The whole pivot is to kill
+ * the BYOK wall.
  */
 
-async function loadGeminiKey(userId: string): Promise<string> {
-  const db = getDb();
-  const row = await db.query.toolConnections.findFirst({
-    where: and(
-      eq(schema.toolConnections.userId, userId),
-      eq(schema.toolConnections.provider, 'gemini'),
-      eq(schema.toolConnections.status, 'active'),
-      isNull(schema.toolConnections.deletedAt),
-    ),
-    columns: { apiKeyEncrypted: true },
-  });
-  if (!row?.apiKeyEncrypted) {
-    throw new Error('No Gemini key connected. Connect at /settings/connections.');
+const START_FRAME_POLL_MAX_ATTEMPTS = 10;
+const START_FRAME_POLL_WAIT_SECONDS = 20;
+const CREATOR_UGC_MAX_PRICE_USD = 3.0;
+
+function resolveVidlabApiKey(): string {
+  const key = process.env.VIDLAB_API_KEY;
+  if (!key || !key.startsWith('vidlab_sk_')) {
+    throw new Error(
+      'VIDLAB_API_KEY env var is missing or malformed. Add it to Vercel ' +
+        '(Settings → Environment Variables → VIDLAB_API_KEY = vidlab_sk_...) ' +
+        'and redeploy.',
+    );
   }
-  const decrypted = await decryptSecret(row.apiKeyEncrypted);
-  if (!decrypted?.trim()) throw new Error('Decrypted Gemini key is empty.');
-  return decrypted;
+  return key;
 }
 
-async function loadHeygenKey(userId: string): Promise<string> {
-  const db = getDb();
-  const row = await db.query.aiProviderConnections.findFirst({
-    where: and(
-      eq(schema.aiProviderConnections.userId, userId),
-      eq(schema.aiProviderConnections.provider, 'heygen'),
-      eq(schema.aiProviderConnections.status, 'active'),
-      isNull(schema.aiProviderConnections.deletedAt),
-    ),
-    columns: { apiKeyEncrypted: true },
-  });
-  if (!row?.apiKeyEncrypted) {
-    throw new Error('No HeyGen key connected. Connect at /settings/connections.');
-  }
-  const decrypted = await decryptSecret(row.apiKeyEncrypted);
-  if (!decrypted?.trim()) throw new Error('Decrypted HeyGen key is empty.');
-  return decrypted;
+function personaToImagePrompt(input: {
+  gender: string;
+  ageRange: string;
+  ethnicity: string;
+  look: string;
+}): string {
+  return (
+    `A ${input.ageRange} ${input.ethnicity} ${input.gender}, ` +
+    `${input.look.trim()}, talking to the camera in a well-lit room, ` +
+    `shot on a phone, selfie framing, natural expression, ` +
+    `vertical 9:16 aspect, bright but not overexposed.`
+  );
+}
+
+function pickGenerationOutputUrl(gen: VidlabGeneration): string | null {
+  return gen.outputs?.[0]?.url ?? null;
 }
 
 export interface SubmitRawUgcInput {
@@ -83,24 +78,30 @@ export interface SubmitRawUgcInput {
   ethnicity: string;
   look: string;
   script: string;
+  /** Kept for backwards compat with the form; not used by VidLab. */
   videoName?: string;
 }
 
 export interface SubmitRawUgcResult {
   ok: boolean;
+  /** System run id. Named videoId so the client component's state
+   * shape doesn't change. Opaque to the client. */
   videoId?: string;
+  /** Start-frame image URL (handy for the admin to eyeball). */
   characterUrl?: string;
+  /** Static "VidLab auto" label so the existing UI copy keeps reading. */
   voiceName?: string;
   errorMessage?: string;
 }
 
 /**
- * Fire the full character-generate + voice-match + Avatar IV submit
- * chain. Returns quickly with the HeyGen video_id; client polls
- * checkRawUgcStatusAction every few seconds until completed.
+ * Submit the full ugc-image-1 → Creator UGC chain. Server-side blocks
+ * on the ~10-30s image gen so Creator UGC runs with a ready reference;
+ * client then polls checkRawUgcStatusAction for the long-running
+ * (minutes) Creator UGC pass.
  */
 export async function submitRawUgcAction(input: SubmitRawUgcInput): Promise<SubmitRawUgcResult> {
-  const { userId } = await requireAdmin();
+  await requireAdmin();
 
   if (!input.gender || !input.ageRange || !input.ethnicity) {
     return { ok: false, errorMessage: 'Fill gender, age, and ethnicity.' };
@@ -108,117 +109,105 @@ export async function submitRawUgcAction(input: SubmitRawUgcInput): Promise<Subm
   if (!input.look?.trim()) return { ok: false, errorMessage: 'Describe the look.' };
   if (!input.script?.trim()) return { ok: false, errorMessage: 'Script is empty.' };
 
-  let geminiKey: string;
-  let heygenKey: string;
+  let apiKey: string;
   try {
-    [geminiKey, heygenKey] = await Promise.all([loadGeminiKey(userId), loadHeygenKey(userId)]);
+    apiKey = resolveVidlabApiKey();
   } catch (err) {
     return { ok: false, errorMessage: err instanceof Error ? err.message : String(err) };
   }
 
-  // 1. Nano Banana Pro character still from persona.look
-  let characterBase64: string;
-  let characterMime: string;
+  // Need a stable userId for the chokepoint audit log + VidLab error
+  // classification. requireAdmin's userId is the right one, but we
+  // already consumed the admin check above; re-call it cheaply.
+  const { userId } = await requireAdmin();
+
+  // ───── Step 1: ugc-image-1 start frame ─────
+  let startFrameUrl: string;
   try {
-    const personaText =
-      `Age: ${input.ageRange}. Gender: ${input.gender}. ` +
-      `Ethnicity: ${input.ethnicity}. Look: ${input.look.trim()}`;
-    const prompt = composeNanoBananaCharacterClonePrompt(personaText);
-    const grayPixelPngBase64 =
-      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
-    const r = await cloneCharacterReferenceImage({
+    const { generation } = await submitVidlabGeneration({
       userId,
-      apiKey: geminiKey,
-      prompt,
-      referenceImageBase64: grayPixelPngBase64,
-      referenceImageMimeType: 'image/png',
+      apiKey,
+      model: VIDLAB_MODELS.UGC_IMAGE,
+      input: {
+        prompt: personaToImagePrompt(input),
+        aspect_ratio: '9:16',
+      },
+      maxCostUsd: 0.15,
     });
-    if (!r.ok || !r.imageBase64) {
+
+    let resolvedUrl: string | null = null;
+    for (let attempt = 0; attempt < START_FRAME_POLL_MAX_ATTEMPTS; attempt++) {
+      const gen = await pollVidlabGeneration({
+        userId,
+        apiKey,
+        generationId: generation.id,
+        waitSeconds: START_FRAME_POLL_WAIT_SECONDS,
+      });
+      if (gen.status === 'failed') {
+        return {
+          ok: false,
+          errorMessage: `Start-frame generation failed: ${gen.error?.message ?? gen.error?.code ?? 'unknown'}`,
+        };
+      }
+      if (gen.status === 'succeeded') {
+        resolvedUrl = pickGenerationOutputUrl(gen);
+        if (!resolvedUrl) {
+          return { ok: false, errorMessage: 'Start-frame succeeded but no output URL returned.' };
+        }
+        break;
+      }
+    }
+    if (!resolvedUrl) {
       return {
         ok: false,
-        errorMessage: `Character gen failed: ${r.errorMessage ?? 'unknown Nano Banana error'}`,
+        errorMessage: `Start-frame did not finish after ${START_FRAME_POLL_MAX_ATTEMPTS} polls — try again.`,
       };
     }
-    characterBase64 = r.imageBase64;
-    characterMime = r.imageMimeType ?? 'image/png';
+    startFrameUrl = resolvedUrl;
   } catch (err) {
+    if (err instanceof VidlabClientError) {
+      return { ok: false, errorMessage: `Start-frame error (${err.kind}): ${err.message}` };
+    }
     return {
       ok: false,
-      errorMessage: `Character gen crashed: ${err instanceof Error ? err.message : String(err)}`,
+      errorMessage: `Start-frame crashed: ${err instanceof Error ? err.message : String(err)}`,
     };
   }
 
-  // 2. Upload character to HeyGen as asset
-  let imageKey: string;
+  // ───── Step 2: Creator UGC system run, pipeline mode ─────
   try {
-    const bytes = new Uint8Array(Buffer.from(characterBase64, 'base64'));
-    const normalizedMime =
-      characterMime === 'image/jpeg' || characterMime === 'image/jpg' ? 'image/jpeg' : 'image/png';
-    const r = await uploadHeygenImageAsset({
+    const promptLine =
+      `Creator UGC ad. Spoken verbatim by the creator shown in the reference image. ` +
+      `Persona: ${input.ageRange} ${input.ethnicity} ${input.gender}, ${input.look.trim()}.`;
+    const run = await submitVidlabSystemRun({
       userId,
-      apiKey: heygenKey,
-      imageBytes: bytes,
-      imageMimeType: normalizedMime,
+      apiKey,
+      system: VIDLAB_SYSTEMS.CREATOR_UGC,
+      prompt: promptLine,
+      mode: 'pipeline',
+      maxPriceUsd: CREATOR_UGC_MAX_PRICE_USD,
+      inputs: {
+        script: input.script.trim(),
+        images: [startFrameUrl],
+        aspect_ratio: '9:16',
+      },
     });
-    if (!r.ok || !r.imageKey) {
-      return {
-        ok: false,
-        errorMessage: `HeyGen asset upload failed: ${r.errorMessage ?? 'unknown'}`,
-      };
-    }
-    imageKey = r.imageKey;
-  } catch (err) {
-    return {
-      ok: false,
-      errorMessage: `HeyGen upload crashed: ${err instanceof Error ? err.message : String(err)}`,
-    };
-  }
-
-  // 3. Fetch HeyGen voice roster + match persona
-  let matchedVoice: HeygenVoice;
-  try {
-    const fetched = await fetchHeygenVoices({ userId, apiKey: heygenKey });
-    if (!fetched.ok || fetched.voices.length === 0) {
-      return {
-        ok: false,
-        errorMessage: `HeyGen voice-list failed: ${fetched.errorMessage ?? 'no voices'}`,
-      };
-    }
-    const personaSentence = `${input.ageRange} ${input.gender} ${input.ethnicity}. ${input.look.trim()}`;
-    matchedVoice = matchHeygenVoiceForPersona(fetched.voices, personaSentence);
-  } catch (err) {
-    return {
-      ok: false,
-      errorMessage: `Voice match crashed: ${err instanceof Error ? err.message : String(err)}`,
-    };
-  }
-
-  // 4. Submit Avatar IV with image_key + script + voice_id
-  try {
-    const title = input.videoName?.trim() ?? `admin-raw-${new Date().toISOString().slice(0, 19)}`;
-    const r = await submitHeygenAvatarIvGeneration({
-      userId,
-      apiKey: heygenKey,
-      imageKey,
-      script: input.script.trim(),
-      voiceId: matchedVoice.voice_id,
-      videoTitle: title,
-    });
-    if (!r.ok || !r.videoId) {
-      return {
-        ok: false,
-        errorMessage: `HeyGen submit failed: ${r.errorMessage ?? 'no videoId'}`,
-      };
-    }
     return {
       ok: true,
-      videoId: r.videoId,
-      voiceName: matchedVoice.name,
+      videoId: run.id,
+      characterUrl: startFrameUrl,
+      voiceName: 'VidLab auto',
     };
   } catch (err) {
+    if (err instanceof VidlabClientError) {
+      return {
+        ok: false,
+        errorMessage: `Creator UGC submit error (${err.kind}): ${err.message}`,
+      };
+    }
     return {
       ok: false,
-      errorMessage: `HeyGen submit crashed: ${err instanceof Error ? err.message : String(err)}`,
+      errorMessage: `Creator UGC submit crashed: ${err instanceof Error ? err.message : String(err)}`,
     };
   }
 }
@@ -231,16 +220,17 @@ export interface CheckRawUgcResult {
 }
 
 /**
- * Poll the Avatar IV job. Client calls this every ~5s until the
- * status flips to completed or failed.
+ * Poll the Creator UGC run. Returns the same 3-bucket shape the old
+ * HeyGen version did so the client component stays byte-for-byte
+ * identical on the consumer side.
  */
-export async function checkRawUgcStatusAction(videoId: string): Promise<CheckRawUgcResult> {
-  const { userId } = await requireAdmin();
-  if (!videoId) return { ok: false, status: 'failed', errorMessage: 'Missing videoId.' };
+export async function checkRawUgcStatusAction(runId: string): Promise<CheckRawUgcResult> {
+  await requireAdmin();
+  if (!runId) return { ok: false, status: 'failed', errorMessage: 'Missing run id.' };
 
-  let heygenKey: string;
+  let apiKey: string;
   try {
-    heygenKey = await loadHeygenKey(userId);
+    apiKey = resolveVidlabApiKey();
   } catch (err) {
     return {
       ok: false,
@@ -249,24 +239,53 @@ export async function checkRawUgcStatusAction(videoId: string): Promise<CheckRaw
     };
   }
 
+  const { userId } = await requireAdmin();
+
   try {
-    const r = await checkHeygenAvatarIvStatus({ userId, apiKey: heygenKey, videoId });
-    if (!r.ok) {
+    const run = await readVidlabSystemRun({ userId, apiKey, runId });
+
+    if (run.status === 'failed' || run.status === 'cancelled') {
       return {
         ok: false,
         status: 'failed',
-        errorMessage: r.errorMessage ?? 'Status check returned not-ok.',
+        errorMessage: `Creator UGC ${run.status}: ${run.error?.message ?? run.error?.code ?? 'unknown'}`,
       };
     }
-    const bucket: 'processing' | 'completed' | 'failed' =
-      r.status === 'completed' ? 'completed' : r.status === 'failed' ? 'failed' : 'processing';
-    return {
-      ok: true,
-      status: bucket,
-      videoUrl: r.videoUrl ?? undefined,
-      errorMessage: r.errorMessage ?? undefined,
-    };
+    // needs_input with an error.code means paused on a problem. The
+    // most common is insufficient_credit — bubble it verbatim so the
+    // admin can click through to add balance.
+    if (run.status === 'needs_input' && run.error?.code) {
+      return {
+        ok: false,
+        status: 'failed',
+        errorMessage:
+          `Creator UGC paused on ${run.error.code}: ${run.error.message ?? 'unknown'}.` +
+          (run.error.code === 'insufficient_credit'
+            ? ' Add credit at https://vidlab.ai/credits.'
+            : ''),
+      };
+    }
+    if (run.status === 'succeeded') {
+      const videoUrl = run.output?.videos?.[0]?.url;
+      if (!videoUrl) {
+        return {
+          ok: false,
+          status: 'failed',
+          errorMessage: 'Creator UGC succeeded but no video URL in output.',
+        };
+      }
+      return { ok: true, status: 'completed', videoUrl };
+    }
+    // queued | running | needs_input (without error) | needs_approval
+    return { ok: true, status: 'processing' };
   } catch (err) {
+    if (err instanceof VidlabClientError) {
+      return {
+        ok: false,
+        status: 'failed',
+        errorMessage: `Poll error (${err.kind}): ${err.message}`,
+      };
+    }
     return {
       ok: false,
       status: 'failed',
