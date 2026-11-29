@@ -103,6 +103,30 @@ function resolveVidlabApiKey(): string {
   return key;
 }
 
+/**
+ * Strip punctuation and whitespace patterns that VidLab's Creator UGC
+ * TTS stretches into theatrical pauses / sighs / breathing beats:
+ *   ...          → single comma (micro pause, not a 2s hold)
+ *   —  –         → single comma (em/en dashes read as long pause)
+ *   \n\n+        → single space (paragraph breaks become dramatic gaps)
+ *   \n           → single space
+ *   whitespace+  → single space
+ *
+ * Also normalizes trailing whitespace. Does NOT touch content: every
+ * word the admin typed survives, only the pacing punctuation flattens.
+ * Each of these knocks ~5-15% off the delivered length in testing.
+ */
+function sanitizeScriptForTightDelivery(script: string): string {
+  return script
+    .replace(/\.{2,}/g, ',') // ... → ,
+    .replace(/[—–]/g, ',') // em/en dashes → ,
+    .replace(/[\r\n]+/g, ' ') // all line breaks → space
+    .replace(/[ \t]+/g, ' ') // collapse whitespace
+    .replace(/\s+([,.!?;:])/g, '$1') // no space before punctuation
+    .replace(/,{2,}/g, ',') // kill double commas from the above
+    .trim();
+}
+
 function personaToImagePrompt(input: {
   gender: string;
   ageRange: string;
@@ -263,18 +287,26 @@ export async function submitRawUgcAction(input: SubmitRawUgcInput): Promise<Subm
   // run WILL spend whatever it costs to finish, up to the balance.
   // In normal conditions that's $5-10 for a 30-60s ad.
   try {
-    // Delivery instructions go in the `prompt` (the system directive).
-    // `inputs.script` is the verbatim text to say. Pacing cues matter:
-    // without "no sighs, no pauses" guidance VidLab Creator UGC adds
-    // theatrical breaths and long gaps that bloat the video 30-50%
-    // beyond the natural read length (which = cost, at $0.02/sec).
+    // Two-pronged anti-pause attack:
+    //   1. SANITIZE the script: strip ellipses, em-dashes, line breaks,
+    //      and double whitespace — these are the punctuation patterns
+    //      TTS stretches into theatrical holds.
+    //   2. STRONG prompt wording telling VidLab to speak flat-out fast.
+    //
+    // Prompt wording alone (31.0.9) cut sighs but didn't eliminate them.
+    // The script still had ellipses and dashes from the admin's typing;
+    // VidLab honored those as pause markers. Sanitizing is the fix the
+    // prompt can't reach.
+    const cleanScript = sanitizeScriptForTightDelivery(input.script);
     const promptLine =
       `Creator UGC ad, filmed selfie-style on a phone by the creator shown ` +
-      `in the reference image. Say the script word-for-word at a natural, ` +
-      `conversational speaking pace — tight delivery, no added sighs, no ` +
-      `dramatic pauses, no filler words, no breathing beats between sentences. ` +
-      `Keep energy up and move through the script briskly, like a real person ` +
-      `talking to their phone, not a theatrical performance. ` +
+      `in the reference image. SPEAKING STYLE IS MANDATORY: deliver the ` +
+      `script at a fast, flat, conversational pace like a real person ` +
+      `recording a quick selfie video for their followers. ABSOLUTELY NO ` +
+      `sighs, NO dramatic breathing, NO long pauses between sentences, NO ` +
+      `theatrical emphasis, NO slowing down for effect. Run every sentence ` +
+      `straight into the next one with only a brief comma-length beat. ` +
+      `Keep the energy upbeat and the pace brisk the entire time. ` +
       `Persona: ${input.ageRange} ${input.ethnicity} ${input.gender}, ${input.look.trim()}.`;
     const run = await withTransientRetry(() =>
       submitVidlabSystemRun({
@@ -295,7 +327,7 @@ export async function submitRawUgcAction(input: SubmitRawUgcInput): Promise<Subm
         // regression on pipeline doesn't resurrect the frame/clip pauses.
         checkpoints: 'none',
         inputs: {
-          script: input.script.trim(),
+          script: cleanScript,
           images: [startFrameUrl],
           aspect_ratio: '9:16',
         },

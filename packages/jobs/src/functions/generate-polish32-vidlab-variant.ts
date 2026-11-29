@@ -107,6 +107,24 @@ async function patchMetadata(jobId: string, patch: Record<string, unknown>): Pro
     .where(eq(schema.generationJobs.id, jobId));
 }
 
+/**
+ * Strip punctuation / whitespace patterns that VidLab Creator UGC TTS
+ * stretches into theatrical pauses and sighs. See mirror in
+ * apps/web/app/admin/raw-ugc/actions.ts — kept in both because the
+ * admin surface and the SaaS worker are independent entry points.
+ *   ... → ,   ·   —/– → ,   ·   \n+ → space   ·   whitespace+ → space
+ */
+function sanitizeScriptForTightDelivery(script: string): string {
+  return script
+    .replace(/\.{2,}/g, ',')
+    .replace(/[—–]/g, ',')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\s+([,.!?;:])/g, '$1')
+    .replace(/,{2,}/g, ',')
+    .trim();
+}
+
 function personaToImagePrompt(persona: Polish28VariationEntry['persona']): string {
   // Translate our persona spec into the kind of plain-English scene
   // ugc-image-1 expects. The model turns short descriptions into
@@ -256,18 +274,21 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
         `submit-creator-ugc-${stepSuffix}`,
         async () => {
           const apiKey = resolveVidlabApiKey();
+          const cleanScript = sanitizeScriptForTightDelivery(entry.script);
           const run = await submitVidlabSystemRun({
             userId,
             apiKey,
             system: VIDLAB_SYSTEMS.CREATOR_UGC,
             prompt:
               `Creator UGC ad, filmed selfie-style on a phone by the creator ` +
-              `shown in the reference image. Say the script word-for-word at a ` +
-              `natural, conversational speaking pace — tight delivery, no added ` +
-              `sighs, no dramatic pauses, no filler words, no breathing beats ` +
-              `between sentences. Keep energy up and move through the script ` +
-              `briskly, like a real person talking to their phone, not a ` +
-              `theatrical performance. ` +
+              `shown in the reference image. SPEAKING STYLE IS MANDATORY: ` +
+              `deliver the script at a fast, flat, conversational pace like a ` +
+              `real person recording a quick selfie video for their followers. ` +
+              `ABSOLUTELY NO sighs, NO dramatic breathing, NO long pauses ` +
+              `between sentences, NO theatrical emphasis, NO slowing down for ` +
+              `effect. Run every sentence straight into the next one with only ` +
+              `a brief comma-length beat. Keep the energy upbeat and the pace ` +
+              `brisk the entire time. ` +
               `Persona: ${entry.persona.age_range} ` +
               `${entry.persona.ethnicity} ${entry.persona.gender}, ` +
               `${entry.persona.look}.`,
@@ -279,7 +300,7 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
             media: 'fast',
             checkpoints: 'none',
             inputs: {
-              script: entry.script,
+              script: cleanScript,
               images: [startFrameUrl],
               aspect_ratio: aspectRatio,
             },
