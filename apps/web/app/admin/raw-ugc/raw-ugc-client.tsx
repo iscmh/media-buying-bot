@@ -217,9 +217,9 @@ export function RawUgcClient() {
           }
         />
         <p className="text-fg-subtle mt-1 text-[11px]">
-          First-person monologue. VidLab 1.5 reads this verbatim — write the way the person would
-          actually say it on their phone. HARD CAP: ~25 words / 10 seconds per clip (longer refused)
-          server-side.
+          First-person monologue. We split into ~22-word chunks, render each as a 10s
+          vidlab-video-flash clip, trim 0.4s off each clip's tail to kill the boundary sighs, and
+          ffmpeg-concat into one seamless mp4. Any length works. Cost: $0.09 + $0.20 per 10s clip.
         </p>
       </section>
 
@@ -243,14 +243,14 @@ export function RawUgcClient() {
         {state.kind === 'polling' && (
           <div className="text-fg-muted flex items-center gap-2 text-xs">
             <Loader2 className="h-3 w-3 animate-spin" />
-            Poll #{state.attempts + 1} · VidLab 1.5 talking video, 1-3 min for a 10s clip
+            Poll #{state.attempts + 1} · chunked vidlab-video-flash + ffmpeg concat, 3-10 min
             {state.voiceName && ` · voice: ${state.voiceName}`}
           </div>
         )}
         {state.kind === 'submitting' && (
           <div className="text-fg-muted flex items-center gap-2 text-xs">
             <Loader2 className="h-3 w-3 animate-spin" />
-            ugc-image-1 start frame → vidlab-video-flash Talking Video
+            Queued: ugc-image-1 → split script → parallel vidlab-video-flash → trim+concat
           </div>
         )}
       </div>

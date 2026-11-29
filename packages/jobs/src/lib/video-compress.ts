@@ -333,6 +333,17 @@ export interface TrimAndConcatClip {
   buffer: Buffer;
   trimStart?: number;
   trimEnd?: number;
+  /**
+   * The input clip's known total duration in seconds. When provided
+   * alongside `trimEnd`, enables real ffmpeg `-t` duration capping so
+   * the trim at the END of the clip is actually applied. Without this,
+   * `trimEnd` is silently ignored (legacy behavior — kept for polish29
+   * which passes trimEnd without durations).
+   *
+   * For VidLab 1.5 (vidlab-video-flash) every clip is exactly 10.0s,
+   * so callers pass 10 here.
+   */
+  inputDurationSeconds?: number;
 }
 
 export interface TrimAndConcatResult {
@@ -361,20 +372,28 @@ function buildTrimConcatArgs(inputs: TrimAndConcatClip[], outputPath: string): s
   const filterParts: string[] = [];
   inputs.forEach((clip, i) => {
     const startArg = clip.trimStart != null && clip.trimStart > 0 ? clip.trimStart : 0;
+    const endTrim = clip.trimEnd != null && clip.trimEnd > 0 ? clip.trimEnd : 0;
     if (startArg > 0) {
       args.push('-ss', String(startArg));
     }
+    // Apply trimEnd via `-t` (cap output duration) when the caller
+    // tells us the source clip's total length. Without inputDurationSeconds
+    // we can't know how much to keep, so trimEnd stays a no-op
+    // (legacy polish29 behavior preserved).
+    if (endTrim > 0 && clip.inputDurationSeconds && clip.inputDurationSeconds > 0) {
+      const keep = clip.inputDurationSeconds - startArg - endTrim;
+      if (keep > 0) {
+        args.push('-t', String(keep));
+      }
+    }
     args.push('-i', `INPUT_${i}`);
   });
-  inputs.forEach((clip, i) => {
+  inputs.forEach((_clip, i) => {
     // Use setpts / asetpts to normalize timestamps after trims so
     // the concat filter joins cleanly instead of stalling on the
     // out-of-order PTS values a per-input -ss leaves behind.
-    // `-t` limits the input duration AFTER `-ss` shifted the start.
-    const endTrim = clip.trimEnd != null && clip.trimEnd > 0 ? clip.trimEnd : 0;
     filterParts.push(`[${i}:v]setpts=PTS-STARTPTS[v${i}];`);
     filterParts.push(`[${i}:a]asetpts=PTS-STARTPTS[a${i}];`);
-    void endTrim;
   });
   const nInputs = inputs.length;
   const streamRefs = Array.from({ length: nInputs }, (_, i) => `[v${i}][a${i}]`).join('');

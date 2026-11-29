@@ -27,7 +27,7 @@ export default async function AdminRawUgcPage() {
     <AppShell crumbs={[{ label: 'Admin' }, { label: 'Raw UGC' }]}>
       <PageHeader
         title="Raw UGC generator"
-        subtitle="Admin-only. Pick a persona, write a ≤25-word script, hit generate. VidLab 1.5 direct, $0.29/clip."
+        subtitle="Admin-only. Pick a persona, write a script of any length, hit generate. VidLab 1.5 direct chain, ~$0.20 per 10s."
       />
       <RawUgcClient />
     </AppShell>

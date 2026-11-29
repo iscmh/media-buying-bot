@@ -1,50 +1,49 @@
 /**
- * Polish-31 PIVOT 2: per-variant VidLab worker.
+ * Polish-31 PIVOT 2 (31.0.12): per-variant VidLab worker, DIRECT CHAIN.
  *
- * One Inngest invocation = one variant render. Chains:
+ * One Inngest invocation = one variant render:
  *   1. ugc-image-1 $0.09 start-frame image anchored on the persona
- *   2. Creator UGC SYSTEM run (pipeline mode) with that image + the
- *      verbatim script — VidLab chains 10s clips server-side so the
- *      script's length sets the video's length.
- *   3. Download the finished mp4 via GET /v1/generations/{id}/content
- *      (works for 30 days with the API key) and upload to our storage.
- *   4. Persist a generated_creatives row + patch the parent's metadata.
- *   5. Fire `generation/polish32-vidlab-variant.completed` so the
- *      parent (dispatcher) can mark the whole job done.
+ *   2. Split the script into ≤22-word chunks (sentence-boundary aware)
+ *   3. For each chunk, submit vidlab-video-flash Talking Video with
+ *      input.text=chunk, input.images=[startFrame], max_cost_usd=0.25
+ *      (one hard-capped 10-second clip per chunk)
+ *   4. Poll each chunk until succeeded; download each mp4 to a Buffer
+ *   5. trimAndConcatVideos with trimEnd=0.4 + inputDurationSeconds=10
+ *      on each clip (except the first which keeps its own start and
+ *      the last which keeps its own end) → ONE seamless composite
+ *   6. Upload composite via uploadGeneratedVideoFromBuffer
+ *   7. Persist generated_creatives row + patch parent metadata
+ *   8. Fire `generation/polish32-vidlab-variant.completed`
  *
- * Why env-var VIDLAB_API_KEY (not per-user BYOK): THIS is the whole
- * reason we pivoted. The SaaS launch needs to kill the 4-BYOK wall
- * (HeyGen + Nano Banana + Seedance + Google Flow) so users pay US
- * and we pay VidLab. Credit accounting / per-user BYOK is a later
- * commit; for now the worker reads `process.env.VIDLAB_API_KEY` set
- * on Vercel.
+ * Why this replaces the Creator UGC system (31.0.11):
+ * Creator UGC chains 10s vidlab-video-flash clips internally but
+ * every clip ends with a natural breathing beat / sigh. Six months
+ * of prompt tightening and script sanitization cut the number of
+ * sighs but could not eliminate them — they land AT each 10s
+ * boundary because each clip is generated independently. Taking
+ * that chaining into our own hands lets us ffmpeg-trim the ending
+ * beat off each clip before concatenating, killing the artifact.
  *
- * Why NOT Promise.all + step.sleep (same pitfall as polish28 Commit
- * 188-190): this file is ONE variant in ONE function invocation.
- * step.sleep at the function root between polls is fine; nesting
- * step.* inside step.run is the pattern that breaks. The parent
- * dispatcher fires per-variant events (same architecture as
- * polish28-variations-ugc after Commit 190) so N≥2 variants runs
- * cleanly, each as its own Inngest invocation with its own state.
+ * Cost model:
+ *   - ugc-image-1: $0.09 flat
+ *   - vidlab-video-flash: $0.20 per clip × N clips
+ *   - 60s ad (~150 words) = 7 clips × $0.20 + $0.09 = $1.49
+ *   - 90s ad (~225 words) = 11 clips × $0.20 + $0.09 = $2.29
+ * Each clip has a hard max_cost_usd cap of $0.25 so a 10-clip ad
+ * can spend at most $2.59 total. Bounded, no runaway possible.
  *
- * Event payload shape mirrors polish28-variant so the parent
- * dispatcher can swap backends with only the event-name change. The
- * only difference: no `matchedVoice` — VidLab's Creator UGC system
- * picks the voice itself based on the reference image + script.
+ * Why env-var VIDLAB_API_KEY: single-key SaaS, no BYOK.
  */
 import { Buffer } from 'node:buffer';
 import {
   submitVidlabGeneration,
   pollVidlabGeneration,
-  submitVidlabSystemRun,
-  readVidlabSystemRun,
-  downloadVidlabContent,
   VidlabClientError,
   VIDLAB_MODELS,
-  VIDLAB_SYSTEMS,
   type VidlabGeneration,
-  type VidlabSystemRun,
 } from '@mbb/ai-providers';
+import { trimAndConcatVideos } from '../lib/video-compress';
+import { uploadGeneratedVideoFromBuffer } from '../lib/storage';
 import { getDb, schema } from '@mbb/db';
 import { eq } from 'drizzle-orm';
 import { POLISH_VERSION } from '@mbb/shared';
@@ -55,7 +54,6 @@ import {
   guardedStepRun,
 } from '../lib/assert-no-undefined-for-postgres';
 import { safeInngestStepReturn } from '../lib/strip-undefined';
-import { uploadGeneratedVideoFromUrl } from '../lib/storage';
 import type { Polish28VariationEntry } from '../lib/polish28-variations-prompt';
 
 console.log(
@@ -65,22 +63,41 @@ console.log(
 /** Image-gen (ugc-image-1) is a per-image call, usually ~30s. One
  * poll with wait=60 plus a small retry budget is plenty. */
 const IMAGE_POLL_MAX_ATTEMPTS = 12;
-/** Creator UGC system runs: chain N clips + a voice pass. Typical
- * 30-45s ads finish in 5-10 min; a 60s ad in ~15 min. 20 min ceiling
- * with 20s polls = 60 polls max. */
-const SYSTEM_RUN_POLL_MAX_ATTEMPTS = 60;
-const SYSTEM_RUN_POLL_INTERVAL_SECONDS = 20;
-/**
- * Approximate cost rollup for the per-variant meta patch. VidLab's
- * system-run response doesn't include a final price, so we log an
- * estimate. With media: 'fast' pinned to vidlab-video-flash ($0.02/s),
- * a 60s ad = ~$1.20 of video. This is a telemetry estimate only — NOT
- * a cap. The actual billed cost is visible in the VidLab dashboard
- * and in the run's Credits row. Earlier use of this constant as a
- * `max_price_usd` was removed in Polish-31.0.6 after SKILL.md line 163
- * confirmed system-runs have no API-side cost cap.
+
+/** vidlab-video-flash clips typically render in 1-3 min each. We poll
+ * each chunk with wait=60 long-polls; 10 attempts × 60s = 10 min
+ * ceiling per clip. A 90s composite ad has ~10 clips so the worker's
+ * overall wall-clock for the video phase can run up to 10 min, but
+ * clip submits hit VidLab in parallel so concurrent generation tops
+ * total latency around 3-5 min for a 60s ad. */
+const CLIP_POLL_MAX_ATTEMPTS = 10;
+const CLIP_POLL_WAIT_SECONDS = 60;
+
+/** vidlab-video-flash hard-cap. Each clip = exactly 10s × $0.02/sec
+ * = $0.20. $0.25 max_cost_usd on the submit gives 25% headroom and
+ * is still hard-enforced server-side (422 if a route can't fit). */
+const PER_CLIP_MAX_COST_USD = 0.25;
+const PER_CLIP_DURATION_SECONDS = 10.0;
+
+/** Script chunker target. vidlab-video-flash caps at ~25 words per
+ * 10-second clip (longer scripts are refused by VidLab server-side
+ * with a 400). We target 22 words per chunk to leave 12% headroom
+ * for word-count estimation variance across accents and contractions.
  */
-const CREATOR_UGC_ESTIMATED_COST_USD = 1.5;
+const TARGET_WORDS_PER_CLIP = 22;
+
+/** How much to trim from the END of each clip before concatenating.
+ * vidlab-video-flash ends each 10s clip with a natural breath/pause
+ * beat (~0.3-0.5s). Chopping 0.4s off before concat kills the
+ * boundary sighs the user flagged in 31.0.10. The FIRST clip keeps
+ * its own start (natural intro); the LAST clip keeps its own end
+ * (natural outro) — only inner joins are trimmed. */
+const BOUNDARY_TRIM_END_SECONDS = 0.4;
+
+/** Hard safety cap on total clips per variant. Protects balance in
+ * the unlikely case a Claude-generated PSYWAR script runs on forever.
+ * 20 clips × $0.20 = $4 per variant worst case, plus $0.09 start frame. */
+const MAX_CLIPS_PER_VARIANT = 20;
 
 export interface Polish32VidlabVariantEventPayload {
   jobId: string;
@@ -125,6 +142,70 @@ function sanitizeScriptForTightDelivery(script: string): string {
     .trim();
 }
 
+function countWords(s: string): number {
+  return s.trim().split(/\s+/).filter(Boolean).length;
+}
+
+/**
+ * Split a sanitized script into chunks of ≤TARGET_WORDS_PER_CLIP words,
+ * respecting sentence boundaries where possible. A single sentence
+ * longer than the target is split at word boundaries with commas
+ * joining the fragments (so the VidLab TTS flows through).
+ *
+ * Returns at least 1 chunk; caps at MAX_CLIPS_PER_VARIANT by greedily
+ * merging trailing short chunks (budget safety).
+ */
+function chunkScriptForVidlabFlash(script: string): string[] {
+  const trimmed = script.trim();
+  if (!trimmed) return [];
+
+  const sentenceMatches = trimmed.match(/[^.!?]+[.!?]+/g);
+  const sentences =
+    sentenceMatches && sentenceMatches.length > 0
+      ? sentenceMatches.map((s) => s.trim()).filter(Boolean)
+      : [trimmed];
+
+  const chunks: string[] = [];
+  let current: string[] = [];
+  let currentWords = 0;
+
+  for (const sentence of sentences) {
+    const sw = countWords(sentence);
+    // Giant sentence: flush, then split at word boundaries.
+    if (sw > TARGET_WORDS_PER_CLIP) {
+      if (current.length > 0) {
+        chunks.push(current.join(' '));
+        current = [];
+        currentWords = 0;
+      }
+      const words = sentence.split(/\s+/).filter(Boolean);
+      for (let i = 0; i < words.length; i += TARGET_WORDS_PER_CLIP) {
+        const sub = words.slice(i, i + TARGET_WORDS_PER_CLIP).join(' ');
+        // Sub-chunks that don't end on terminal punctuation get a
+        // comma so VidLab TTS flows into the next chunk's start.
+        chunks.push(/[.!?,]$/.test(sub) ? sub : sub + ',');
+      }
+      continue;
+    }
+    if (currentWords + sw > TARGET_WORDS_PER_CLIP && current.length > 0) {
+      chunks.push(current.join(' '));
+      current = [];
+      currentWords = 0;
+    }
+    current.push(sentence);
+    currentWords += sw;
+  }
+  if (current.length > 0) chunks.push(current.join(' '));
+
+  // Enforce MAX_CLIPS cap by merging trailing short chunks.
+  while (chunks.length > MAX_CLIPS_PER_VARIANT) {
+    const last = chunks.pop()!;
+    chunks[chunks.length - 1] = chunks[chunks.length - 1] + ' ' + last;
+  }
+
+  return chunks;
+}
+
 function personaToImagePrompt(persona: Polish28VariationEntry['persona']): string {
   // Translate our persona spec into the kind of plain-English scene
   // ugc-image-1 expects. The model turns short descriptions into
@@ -157,12 +238,6 @@ function resolveVidlabApiKey(): string {
  * /content endpoint which works the whole 30-day retention window. */
 function pickGenerationOutputUrl(gen: VidlabGeneration): string | null {
   const first = gen.outputs?.[0]?.url;
-  if (first) return first;
-  return null;
-}
-
-function pickSystemRunOutputUrl(run: VidlabSystemRun): string | null {
-  const first = run.output?.videos?.[0]?.url;
   if (first) return first;
   return null;
 }
@@ -262,163 +337,163 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
         );
       }
 
-      // ───── Step 3: Submit Creator UGC system run ─────
-      // Pipeline mode so VidLab goes straight through to the finished
-      // mp4 without stopping at script/frames/clip checkpoints. We
-      // already have our own PSYWAR script in `entry.script` → pass
-      // it via inputs.script so it's spoken verbatim, no script-
-      // generation step. Max-price cap keeps a runaway long-script
-      // run from burning the balance.
-      const systemRunSubmit = await guardedStepRun(
-        step,
-        `submit-creator-ugc-${stepSuffix}`,
-        async () => {
-          const apiKey = resolveVidlabApiKey();
-          const cleanScript = sanitizeScriptForTightDelivery(entry.script);
-          const run = await submitVidlabSystemRun({
-            userId,
-            apiKey,
-            system: VIDLAB_SYSTEMS.CREATOR_UGC,
-            prompt:
-              `Creator UGC ad, filmed selfie-style on a phone by the creator ` +
-              `shown in the reference image. SPEAKING STYLE IS MANDATORY: ` +
-              `deliver the script at a fast, flat, conversational pace like a ` +
-              `real person recording a quick selfie video for their followers. ` +
-              `ABSOLUTELY NO sighs, NO dramatic breathing, NO long pauses ` +
-              `between sentences, NO theatrical emphasis, NO slowing down for ` +
-              `effect. Run every sentence straight into the next one with only ` +
-              `a brief comma-length beat. Keep the energy upbeat and the pace ` +
-              `brisk the entire time. ` +
-              `Persona: ${entry.persona.age_range} ` +
-              `${entry.persona.ethnicity} ${entry.persona.gender}, ` +
-              `${entry.persona.look}.`,
-            mode: 'pipeline',
-            // media: 'fast' pins VidLab's internal video model to
-            // vidlab-video-flash ($0.02/sec) — otherwise `balanced` or
-            // `quality` default routes to Veo 3.1 or VidLab 2 at
-            // $0.20-0.22/sec and burns $15-20 per variant.
-            media: 'fast',
-            checkpoints: 'none',
-            inputs: {
-              script: cleanScript,
-              images: [startFrameUrl],
-              aspect_ratio: aspectRatio,
-            },
-          });
-          return safeInngestStepReturn({
-            runId: run.id,
-            status: run.status,
-            nextAction: run.next_action ?? null,
-          });
-        },
+      // ───── Step 3: Chunk the script ─────
+      const chunks = await guardedStepRun(step, `chunk-script-${stepSuffix}`, async () => {
+        const cleanScript = sanitizeScriptForTightDelivery(entry.script);
+        const split = chunkScriptForVidlabFlash(cleanScript);
+        if (split.length === 0) {
+          throw new Error(`variant ${variantIndex} script empty after sanitize`);
+        }
+        return safeInngestStepReturn({ chunks: split, count: split.length });
+      });
+      console.log(
+        `[polish32-vidlab-variant] v${variantIndex} script split into ${chunks.count} ` +
+          `clips (${chunks.chunks.map((c) => countWords(c)).join(',')} words each)`,
       );
 
-      // ───── Step 4: Poll Creator UGC run until terminal ─────
-      // No wait=60 on /v1/system-runs — plain polls every 20s. 20 min
-      // ceiling covers a 60s ad comfortably. If the run pauses on
-      // `insufficient_credit`, we fail fast so the user sees the
-      // actionable error rather than waiting out the timeout.
-      let finalVideoUrl: string | null = null;
-      const finalRunCostNoteCostUsd = 0; // we don't get final price from system runs
-      for (let attempt = 0; attempt < SYSTEM_RUN_POLL_MAX_ATTEMPTS; attempt++) {
-        const pollResult = await guardedStepRun(
-          step,
-          `poll-creator-ugc-${stepSuffix}-${attempt}`,
-          async () => {
-            const apiKey = resolveVidlabApiKey();
-            try {
-              const run = await readVidlabSystemRun({
-                userId,
-                apiKey,
-                runId: systemRunSubmit.runId,
-              });
-              return safeInngestStepReturn({
-                status: run.status,
-                waitingFor: run.waiting_for ?? null,
-                errorCode: run.error?.code ?? null,
-                errorMessage: run.error?.message ?? null,
-                videoUrl: pickSystemRunOutputUrl(run),
-                madeCount: run.made?.length ?? 0,
-              });
-            } catch (err) {
-              const message = err instanceof VidlabClientError ? err.message : String(err);
-              throw new Error(`poll-creator-ugc: ${message}`);
-            }
-          },
-        );
-
-        // Terminal states we fail on.
-        if (pollResult.status === 'failed' || pollResult.status === 'cancelled') {
-          throw new Error(
-            `variant ${variantIndex} Creator UGC ${pollResult.status}: ` +
-              `${pollResult.errorMessage ?? pollResult.errorCode ?? 'unknown'}`,
-          );
-        }
-        // Needs-input with an error.code means the run paused on a
-        // problem. The most common one is insufficient_credit — surface
-        // it immediately so the user can add balance.
-        if (pollResult.status === 'needs_input' && pollResult.errorCode) {
-          throw new Error(
-            `variant ${variantIndex} Creator UGC paused on ${pollResult.errorCode}: ` +
-              `${pollResult.errorMessage ?? 'unknown'}. ` +
-              (pollResult.errorCode === 'insufficient_credit'
-                ? 'Add credit at https://vidlab.ai/credits.'
-                : ''),
-          );
-        }
-        if (pollResult.status === 'succeeded') {
-          if (!pollResult.videoUrl) {
-            throw new Error(`variant ${variantIndex} Creator UGC succeeded but no video URL`);
+      // ───── Step 4: Submit all vidlab-video-flash clips in parallel ─────
+      // Each submit is its own step.run so Inngest retries per-clip on a
+      // transient. VidLab queues them concurrently on its side; latency
+      // tops around max(per-clip-latency) rather than sum.
+      const clipSubmits: Array<{ chunkIndex: number; generationId: string }> = [];
+      for (let ci = 0; ci < chunks.chunks.length; ci++) {
+        const chunkText = chunks.chunks[ci]!;
+        const sub = await guardedStepRun(step, `submit-clip-${stepSuffix}-c${ci}`, async () => {
+          const apiKey = resolveVidlabApiKey();
+          try {
+            const { generation } = await submitVidlabGeneration({
+              userId,
+              apiKey,
+              model: VIDLAB_MODELS.VIDEO_FLASH,
+              input: {
+                text: chunkText,
+                images: [startFrameUrl],
+                aspect_ratio: aspectRatio,
+              },
+              maxCostUsd: PER_CLIP_MAX_COST_USD,
+              generationJobId: jobId,
+            });
+            return safeInngestStepReturn({
+              chunkIndex: ci,
+              generationId: generation.id,
+            });
+          } catch (err) {
+            const message = err instanceof VidlabClientError ? err.message : String(err);
+            throw new Error(`submit-clip c${ci}: ${message}`);
           }
-          finalVideoUrl = pollResult.videoUrl;
-          break;
-        }
-        // needs_approval: DO NOT AUTO-APPROVE. Polish-31.0.4 tried
-        // runRest=true + max_price_usd=$3 as a safety net; VidLab blew
-        // past the $3 ceiling to $8.27 on a single run in production.
-        // Until the cost model is understood, fail-fast with the run id
-        // so the operator can approve manually in VidLab's UI where the
-        // real quote is visible. Inngest will fire the variant.completed
-        // event with status=failed via the catch handler at the bottom.
-        if (pollResult.status === 'needs_approval') {
-          throw new Error(
-            `variant ${variantIndex} Creator UGC paused at a quote checkpoint ` +
-              `(run ${systemRunSubmit.runId}). Auto-approve disabled after a ` +
-              `runaway spend incident. Open https://vidlab.ai/runs/${systemRunSubmit.runId} ` +
-              `to review and approve manually.`,
-          );
-        }
-        // queued / running / needs_input (without error) — sleep and retry.
-        await step.sleep(
-          `poll-wait-creator-ugc-${stepSuffix}-${attempt}`,
-          `${SYSTEM_RUN_POLL_INTERVAL_SECONDS}s`,
-        );
-      }
-      if (!finalVideoUrl) {
-        throw new Error(
-          `variant ${variantIndex} Creator UGC timed out after ` +
-            `${SYSTEM_RUN_POLL_MAX_ATTEMPTS} × ${SYSTEM_RUN_POLL_INTERVAL_SECONDS}s = ` +
-            `${Math.round((SYSTEM_RUN_POLL_MAX_ATTEMPTS * SYSTEM_RUN_POLL_INTERVAL_SECONDS) / 60)} min`,
-        );
+        });
+        clipSubmits.push(sub);
       }
 
-      // ───── Step 5: Download the mp4 and reupload to Supabase ─────
-      // VidLab's outputs[].url signed URLs are 6 hours. We mirror to
-      // our own storage inside the window so the creative row's
-      // fileUrl is stable for the life of the ad. Same helper the
-      // polish28 variant uses.
-      const uploaded = await guardedStepRun(step, `upload-final-${stepSuffix}`, async () => {
-        const r = await uploadGeneratedVideoFromUrl({
+      // ───── Step 5: Poll each clip until succeeded, download to Buffer ─────
+      // Download + concat happen IN THE SAME STEP as the final poll so
+      // the multi-MB clip buffers never cross an Inngest step-return
+      // boundary (same pattern as polish29-seedance-variations).
+      const clipVideoUrls: string[] = new Array(clipSubmits.length);
+      for (const sub of clipSubmits) {
+        let finalUrl: string | null = null;
+        for (let attempt = 0; attempt < CLIP_POLL_MAX_ATTEMPTS; attempt++) {
+          const pollResult = await guardedStepRun(
+            step,
+            `poll-clip-${stepSuffix}-c${sub.chunkIndex}-${attempt}`,
+            async () => {
+              const apiKey = resolveVidlabApiKey();
+              try {
+                const gen = await pollVidlabGeneration({
+                  userId,
+                  apiKey,
+                  generationId: sub.generationId,
+                  waitSeconds: CLIP_POLL_WAIT_SECONDS,
+                  generationJobId: jobId,
+                });
+                return safeInngestStepReturn({
+                  status: gen.status,
+                  url: gen.outputs?.[0]?.url ?? null,
+                  errorMessage: gen.error?.message ?? null,
+                  errorCode: gen.error?.code ?? null,
+                });
+              } catch (err) {
+                const message = err instanceof VidlabClientError ? err.message : String(err);
+                throw new Error(`poll-clip c${sub.chunkIndex}: ${message}`);
+              }
+            },
+          );
+          if (pollResult.status === 'failed') {
+            throw new Error(
+              `variant ${variantIndex} clip ${sub.chunkIndex} failed: ` +
+                `${pollResult.errorMessage ?? pollResult.errorCode ?? 'unknown'}`,
+            );
+          }
+          if (pollResult.status === 'succeeded') {
+            if (!pollResult.url) {
+              throw new Error(
+                `variant ${variantIndex} clip ${sub.chunkIndex} succeeded but no url`,
+              );
+            }
+            finalUrl = pollResult.url;
+            break;
+          }
+        }
+        if (!finalUrl) {
+          throw new Error(
+            `variant ${variantIndex} clip ${sub.chunkIndex} did not finish within ` +
+              `${CLIP_POLL_MAX_ATTEMPTS} × ${CLIP_POLL_WAIT_SECONDS}s`,
+          );
+        }
+        clipVideoUrls[sub.chunkIndex] = finalUrl;
+      }
+
+      // ───── Step 6: Download all clips + trim+concat + upload ─────
+      // Single Inngest step so the Buffer[] never crosses a step return
+      // (would blow up at serialize time on multi-MB content). The
+      // trimEnd:0.4 chops the breath beat off every INNER boundary;
+      // first clip keeps its own start, last clip keeps its own end.
+      const uploaded = await guardedStepRun(step, `concat-and-upload-${stepSuffix}`, async () => {
+        const bufs: Array<{
+          buffer: Buffer;
+          trimEnd?: number;
+          inputDurationSeconds?: number;
+        }> = [];
+        for (let i = 0; i < clipVideoUrls.length; i++) {
+          const url = clipVideoUrls[i]!;
+          const res = await fetch(url);
+          if (!res.ok) {
+            throw new Error(`Download clip ${i} failed: HTTP ${res.status}`);
+          }
+          const buffer = Buffer.from(await res.arrayBuffer());
+          const isLast = i === clipVideoUrls.length - 1;
+          bufs.push({
+            buffer,
+            // Trim the end of every clip EXCEPT the last so the
+            // final ad's outro beat is preserved.
+            ...(isLast
+              ? {}
+              : {
+                  trimEnd: BOUNDARY_TRIM_END_SECONDS,
+                  inputDurationSeconds: PER_CLIP_DURATION_SECONDS,
+                }),
+          });
+        }
+        const concat = await trimAndConcatVideos(bufs);
+        if (!concat.wasConcatenated && bufs.length > 1) {
+          // Fail loud rather than silently shipping an unconcatenated
+          // single clip — no Replicate fallback (keeps single-key).
+          throw new Error(
+            `Local ffmpeg concat failed: ${concat.error ?? 'unknown'} (${bufs.length} clips)`,
+          );
+        }
+        const r = await uploadGeneratedVideoFromBuffer({
           userId,
           jobId,
-          remoteUrl: finalVideoUrl!,
-          filename: `polish32-var${variantIndex}-vidlab-ugc`,
-          compress: true,
+          buffer: concat.buffer,
+          filename: `polish32-var${variantIndex}-vidlab`,
         });
         return safeInngestStepReturn({
           path: r.path,
           publicUrl: r.publicUrl,
           sizeBytes: r.sizeBytes,
+          clipCount: clipVideoUrls.length,
+          concatMs: concat.concatMs,
         });
       });
 
@@ -444,24 +519,22 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
       });
 
       // ───── Step 7: Patch per-variant metadata on parent job row ─────
-      // Cost accounting is approximate for Creator UGC because the
-      // system doesn't return a final price. ugc-image-1 is known
-      // ($0.09); the Creator UGC estimate assumes media:'fast' pins
-      // vidlab-video-flash at $0.02/sec, so a 60s ad is ~$1.20. Actual
-      // billed cost is in the VidLab dashboard.
-      const variantCost = startFrameCostUsd + CREATOR_UGC_ESTIMATED_COST_USD;
+      // Cost is now DETERMINISTIC per direct chain: start frame + N clips
+      // × $0.20. No Creator UGC runaway.
+      const videoCost = clipVideoUrls.length * 0.2;
+      const variantCost = startFrameCostUsd + videoCost;
       await guardedStepRun(step, `patch-meta-${stepSuffix}`, async () => {
         await patchMetadata(jobId, {
           [`polish32_var_${variantIndex}_status`]: 'completed',
           [`polish32_var_${variantIndex}_persona`]: entry.persona,
           [`polish32_var_${variantIndex}_start_frame_url`]: startFrameUrl,
           [`polish32_var_${variantIndex}_video_url`]: uploaded.publicUrl,
-          [`polish32_var_${variantIndex}_vidlab_system_run_id`]: systemRunSubmit.runId,
-          [`polish32_var_${variantIndex}_cost_usd_reserved`]: variantCost,
+          [`polish32_var_${variantIndex}_clip_count`]: clipVideoUrls.length,
+          [`polish32_var_${variantIndex}_cost_usd`]: variantCost,
+          [`polish32_var_${variantIndex}_concat_ms`]: uploaded.concatMs,
         });
         return safeInngestStepReturn({ ok: true });
       });
-      void finalRunCostNoteCostUsd; // reserved for future per-step cost pull
 
       // ───── Step 8: Fire completion event to parent ─────
       await step.sendEvent(`variant-complete-${stepSuffix}`, {
@@ -505,21 +578,3 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
     }
   },
 );
-
-// Expose for consumers that prefer to download the mp4 themselves
-// via the authed /content endpoint instead of the 6-hour signed URL.
-// Not used by the main worker above (storage.uploadGeneratedVideoFromUrl
-// handles the fetch via the signed URL), but handy for the admin page
-// and for debug scripts.
-export async function downloadVidlabSystemRunMp4ToBuffer(input: {
-  runId: string;
-  generationId: string;
-  apiKey?: string;
-}): Promise<Buffer> {
-  const apiKey = input.apiKey ?? resolveVidlabApiKey();
-  const r = await downloadVidlabContent({
-    apiKey,
-    generationId: input.generationId,
-  });
-  return r.buffer;
-}
