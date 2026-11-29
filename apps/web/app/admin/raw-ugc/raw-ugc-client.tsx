@@ -217,8 +217,8 @@ export function RawUgcClient() {
           }
         />
         <p className="text-fg-subtle mt-1 text-[11px]">
-          First-person monologue. VidLab Creator UGC reads this verbatim — write the way the person
-          would actually say it on their phone. Any length works; the system chains 10s clips
+          First-person monologue. VidLab 1.5 reads this verbatim — write the way the person would
+          actually say it on their phone. HARD CAP: ~25 words / 10 seconds per clip (longer refused)
           server-side.
         </p>
       </section>
@@ -243,14 +243,14 @@ export function RawUgcClient() {
         {state.kind === 'polling' && (
           <div className="text-fg-muted flex items-center gap-2 text-xs">
             <Loader2 className="h-3 w-3 animate-spin" />
-            Poll #{state.attempts + 1} · VidLab Creator UGC renders take 5-15 min for a 30-60s ad
+            Poll #{state.attempts + 1} · VidLab 1.5 talking video, 1-3 min for a 10s clip
             {state.voiceName && ` · voice: ${state.voiceName}`}
           </div>
         )}
         {state.kind === 'submitting' && (
           <div className="text-fg-muted flex items-center gap-2 text-xs">
             <Loader2 className="h-3 w-3 animate-spin" />
-            ugc-image-1 start frame → Creator UGC system run
+            ugc-image-1 start frame → vidlab-video-flash Talking Video
           </div>
         )}
       </div>
