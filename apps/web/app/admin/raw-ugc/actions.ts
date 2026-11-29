@@ -1,6 +1,7 @@
 'use server';
 
 import {
+  getVidlabBalance,
   pollVidlabGeneration,
   readVidlabSystemRun,
   submitVidlabGeneration,
@@ -49,7 +50,27 @@ const START_FRAME_POLL_WAIT_SECONDS = 20;
  */
 const POLL_TRANSIENT_RETRIES = 3;
 const POLL_TRANSIENT_BACKOFF_MS = [3_000, 6_000, 12_000];
-const CREATOR_UGC_MAX_PRICE_USD = 3.0;
+
+/**
+ * Pre-flight balance ceiling. VidLab system runs have no API-side cost
+ * cap (SKILL.md line 163: "A system run is the exception: it names no
+ * price and asks for no yes to one; it bills the balance as it goes").
+ * The only way to bound worst-case spend is to refuse to submit when
+ * the balance is above this ceiling — the admin tops up to <=$20 before
+ * each run, so a runaway Creator UGC can lose at most $20.
+ *
+ * Why $20 and not $5: Creator UGC for a 30-60s ad runs $5-10 in normal
+ * conditions (per the 11/29/2026 production incident: a single run spent
+ * $8.27). $20 is the "enough for one ad, plus headroom to finish" band.
+ * Admin bumps to this ceiling; next run tops up again.
+ *
+ * The admin SEES the balance in the error message if they're over, so
+ * they can top down (burn some on cheap test generations) or lower the
+ * ceiling on the account. This isn't a hard-coded law — it's a safety
+ * rail that's easy to override by tuning the ceiling.
+ */
+const MAX_SUBMIT_BALANCE_USD = 20.0;
+const MIN_SUBMIT_BALANCE_USD = 2.0;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
@@ -161,6 +182,52 @@ export async function submitRawUgcAction(input: SubmitRawUgcInput): Promise<Subm
   // already consumed the admin check above; re-call it cheaply.
   const { userId } = await requireAdmin();
 
+  // ───── Step 0: Balance pre-check ─────
+  // System runs have no API cost cap. The only defense against runaway
+  // spend on a single Creator UGC is to refuse to submit when the
+  // balance is above the MAX_SUBMIT_BALANCE_USD ceiling. The admin tops
+  // up to ≤$20 before each run; worst case one run can lose is $20.
+  try {
+    const bal = await withTransientRetry(() => getVidlabBalance({ userId, apiKey }));
+    if (bal.deposits_paused) {
+      return {
+        ok: false,
+        errorMessage:
+          `VidLab reports deposits_paused: true on the account. Existing balance ` +
+          `($${bal.balance_usd.toFixed(2)}) still works, but add credit later at ` +
+          `https://vidlab.ai/credits when deposits reopen.`,
+      };
+    }
+    if (bal.balance_usd < MIN_SUBMIT_BALANCE_USD) {
+      return {
+        ok: false,
+        errorMessage:
+          `VidLab balance is $${bal.balance_usd.toFixed(2)} — below the ` +
+          `$${MIN_SUBMIT_BALANCE_USD.toFixed(2)} minimum needed to attempt a ` +
+          `Creator UGC run. Add credit at https://vidlab.ai/credits.`,
+      };
+    }
+    if (bal.balance_usd > MAX_SUBMIT_BALANCE_USD) {
+      return {
+        ok: false,
+        errorMessage:
+          `VidLab balance is $${bal.balance_usd.toFixed(2)} — above the ` +
+          `$${MAX_SUBMIT_BALANCE_USD.toFixed(2)} ceiling. System runs have no ` +
+          `API cost cap; this limit bounds how much a single run can burn. ` +
+          `Lower the balance (run some cheap jobs) or raise MAX_SUBMIT_BALANCE_USD ` +
+          `in apps/web/app/admin/raw-ugc/actions.ts and redeploy.`,
+      };
+    }
+  } catch (err) {
+    if (err instanceof VidlabClientError) {
+      return { ok: false, errorMessage: `Balance pre-check failed (${err.kind}): ${err.message}` };
+    }
+    return {
+      ok: false,
+      errorMessage: `Balance pre-check crashed: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
   // ───── Step 1: ugc-image-1 start frame ─────
   let startFrameUrl: string;
   try {
@@ -219,6 +286,10 @@ export async function submitRawUgcAction(input: SubmitRawUgcInput): Promise<Subm
   }
 
   // ───── Step 2: Creator UGC system run, pipeline mode ─────
+  // No max_price_usd: it's a no-op on system-runs per SKILL.md. The
+  // only budget guard is the Step 0 balance pre-check above — the
+  // run WILL spend whatever it costs to finish, up to the balance.
+  // In normal conditions that's $5-10 for a 30-60s ad.
   try {
     const promptLine =
       `Creator UGC ad. Spoken verbatim by the creator shown in the reference image. ` +
@@ -230,7 +301,6 @@ export async function submitRawUgcAction(input: SubmitRawUgcInput): Promise<Subm
         system: VIDLAB_SYSTEMS.CREATOR_UGC,
         prompt: promptLine,
         mode: 'pipeline',
-        maxPriceUsd: CREATOR_UGC_MAX_PRICE_USD,
         inputs: {
           script: input.script.trim(),
           images: [startFrameUrl],
@@ -312,21 +382,24 @@ export async function checkRawUgcStatusAction(runId: string): Promise<CheckRawUg
       };
     }
     // ───── DO NOT AUTO-APPROVE ─────
-    // Polish-31.0.4 tried auto-approving needs_approval with runRest=true
-    // and max_price_usd=$3 set at submit; VidLab blew past the $3 ceiling
-    // to $8.27 on a single run anyway. Either max_price_usd doesn't apply
-    // to system runs, or runRest bypasses it. Until we understand VidLab's
-    // cost model, surface the needs_approval state to the admin so they
-    // approve manually in VidLab's own UI where the live quote is shown.
+    // SKILL.md says pipeline mode "no checkpoints, no questions, and an
+    // optional webhook_url told when it ends" — so a needs_approval in
+    // pipeline mode is an anomaly, not an expected pause. VidLab system
+    // runs have NO API-side cost cap (max_price_usd is ignored); the
+    // 31.0.4 auto-approve with runRest:true let a run burn $8.27 to
+    // completion on 11/29/2026 before the balance ran out.
+    //
+    // Keep auto-approve off. Admin can review and approve manually in
+    // VidLab's own UI where the live cost is visible.
     if (run.status === 'needs_approval') {
       return {
         ok: false,
         status: 'failed',
         errorMessage:
-          `Creator UGC paused at a quote checkpoint (run ${runId}). ` +
-          `Open https://vidlab.ai/runs/${runId} to review the quote and approve ` +
-          `manually. Auto-approve is disabled after a runaway spend incident; ` +
-          `quote-before-approve support is being added.`,
+          `Creator UGC paused on a checkpoint (run ${runId}) even though ` +
+          `submitted in pipeline mode. Open https://vidlab.ai/runs/${runId} to ` +
+          `review the live cost and approve manually. Programmatic approve is ` +
+          `disabled — system runs have no API cost cap.`,
       };
     }
     if (run.status === 'succeeded') {

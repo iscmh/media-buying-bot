@@ -732,6 +732,97 @@ export async function quoteVidlabGeneration(input: {
 }
 
 // ─────────────────────────────────────────────────────────────────────────
+// getVidlabBalance — GET /v1/balance
+// ─────────────────────────────────────────────────────────────────────────
+
+/**
+ * VidLab's balance response. Shape inferred from docs references to
+ * `deposits_paused`; the tolerant extractor handles both `{data: {...}}`
+ * and flat `{...}` wrappers so a shape drift doesn't silently return 0.
+ */
+export interface VidlabBalance {
+  balance_usd: number;
+  deposits_paused: boolean;
+}
+
+/**
+ * Reads the account balance. Used as a pre-flight safety for system runs:
+ * /v1/system-runs has NO server-side price cap (no max_price_usd, no
+ * quote endpoint, bills as it goes until the balance runs out — see
+ * SKILL.md "A system run is the exception"). The only way to bound
+ * worst-case spend on a Creator UGC run is to top up to a known ceiling
+ * BEFORE submit and refuse to submit when the balance is above it.
+ *
+ * Free call — no Idempotency-Key needed, no body, no reservation.
+ */
+export async function getVidlabBalance(input: {
+  userId: string;
+  apiKey: string;
+}): Promise<VidlabBalance> {
+  const result = await callProvider<unknown>({
+    userId: input.userId,
+    provider: 'vidlab',
+    url: `${VIDLAB_BASE_URL}/balance`,
+    method: 'GET',
+    headers: { Authorization: `Bearer ${input.apiKey}` },
+    timeoutMs: QUOTE_TIMEOUT_MS,
+  });
+  if (!result.ok) {
+    throw buildClientError(result, 'getVidlabBalance');
+  }
+  const extracted = extractBalanceFromBody(result.rawBody);
+  if (!extracted) {
+    throw new VidlabClientError({
+      kind: 'vidlab_unknown',
+      status: result.status,
+      message: `getVidlabBalance: could not extract balance_usd from response — ${describeRawBody(result.rawBody)}`,
+      raw: result.rawBody,
+    });
+  }
+  return extracted;
+}
+
+function extractBalanceFromBody(rawBody: unknown): VidlabBalance | null {
+  if (!rawBody || typeof rawBody !== 'object') return null;
+  const b = rawBody as Record<string, unknown>;
+
+  // Try { data: { balance_usd, deposits_paused } }
+  if (b.data && typeof b.data === 'object') {
+    const d = b.data as Record<string, unknown>;
+    const balance = typeof d.balance_usd === 'number' ? d.balance_usd : null;
+    if (balance != null) {
+      return {
+        balance_usd: balance,
+        deposits_paused: d.deposits_paused === true,
+      };
+    }
+    // Credit-denominated alternatives: {available_credits, ...}
+    if (typeof d.available_usd === 'number') {
+      return {
+        balance_usd: d.available_usd,
+        deposits_paused: d.deposits_paused === true,
+      };
+    }
+  }
+
+  // Flat shape { balance_usd, deposits_paused }
+  if (typeof b.balance_usd === 'number') {
+    return {
+      balance_usd: b.balance_usd,
+      deposits_paused: b.deposits_paused === true,
+    };
+  }
+  if (typeof b.available_usd === 'number') {
+    return {
+      balance_usd: b.available_usd,
+      deposits_paused: b.deposits_paused === true,
+    };
+  }
+
+  return null;
+}
+
+// ─────────────────────────────────────────────────────────────────────────
 // System runs — POST /v1/system-runs, GET /v1/system-runs/{id},
 //                POST /v1/system-runs/{id}/approve
 // ─────────────────────────────────────────────────────────────────────────
@@ -835,7 +926,14 @@ export interface SubmitVidlabSystemRunInput {
   prompt: string;
   /** 'pipeline' = no checkpoints, run straight through. */
   mode?: 'guided' | 'pipeline';
-  /** Soft cap on media spend. Steps that would pass it wait for an approve. */
+  /**
+   * @deprecated DO NOT USE. max_price_usd is NOT documented on /v1/system-runs
+   * (see SKILL.md line 163: "a system run is the exception: it names no
+   * price and asks for no yes to one"). Polish-31.0.4 sent it anyway with
+   * value $3 and VidLab silently ignored it — a single Creator UGC run
+   * then spent $8.27. Kept as a typed field only so existing callers
+   * typecheck during the removal; new call sites must omit it.
+   */
   maxPriceUsd?: number;
   /** 'none' / 'key' / 'all' — default 'key' (script + frames + first clip). */
   checkpoints?: 'none' | 'key' | 'all';
@@ -864,7 +962,9 @@ export async function submitVidlabSystemRun(
     prompt: input.prompt,
   };
   if (input.mode) body.mode = input.mode;
-  if (input.maxPriceUsd != null) body.max_price_usd = input.maxPriceUsd;
+  // max_price_usd intentionally NOT sent — SKILL.md confirms system-runs
+  // ignore it. Callers passing maxPriceUsd are warned by the @deprecated
+  // tag but the value never reaches VidLab.
   if (input.checkpoints) body.checkpoints = input.checkpoints;
   if (input.media) body.media = input.media;
   if (input.inputs) body.inputs = input.inputs;
@@ -989,6 +1089,7 @@ export async function runCreatorUgcPipeline(input: {
   aspectRatio?: '9:16' | '16:9' | '1:1' | '4:5';
   productName?: string;
   brief?: string;
+  /** @deprecated No-op — see SubmitVidlabSystemRunInput.maxPriceUsd. */
   maxPriceUsd?: number;
   /** Hard ceiling on the whole run. Default 20 minutes. */
   overallTimeoutMs?: number;
