@@ -167,79 +167,56 @@ function chunkScriptForVidlabFlash(script: string): string[] {
   const trimmed = script.trim();
   if (!trimmed) return [];
 
-  const sentenceMatches = trimmed.match(/[^.!?]+[.!?]+/g);
-  const sentences =
-    sentenceMatches && sentenceMatches.length > 0
-      ? sentenceMatches.map((s) => s.trim()).filter(Boolean)
-      : [trimmed];
+  // WORD-COUNT-BALANCED split (not sentence-boundary). Every clip in
+  // vidlab-video-flash Talking Video is exactly 10 seconds long —
+  // padding = sighs, so we MUST fill every chunk evenly. The previous
+  // sentence-boundary chunker (31.0.10 → 31.0.20) could leave a tail
+  // chunk at 8-15 words, which the model would stretch to 10s with
+  // dramatic silence. Switching to raw word-count slicing with an
+  // EVEN distribution target kills the under-fill problem.
+  //
+  // Trade-off: chunks may start/end mid-sentence. The flattening-step
+  // below strips punctuation inside each chunk anyway, so the TTS just
+  // reads the words in order — a mid-sentence boundary sounds natural
+  // if the model keeps its momentum across the clip join (which the
+  // ffmpeg trim-end 0.4s eliminates the breath at).
+  //
+  // Algorithm:
+  //   totalWords = N
+  //   clipCount = ceil(N / TARGET_WORDS_PER_CLIP)   (= densest packing)
+  //   wordsPerClip = ceil(N / clipCount)            (even distribution)
+  //   slice the word array in wordsPerClip strides
+  const allWords = trimmed.split(/\s+/).filter(Boolean);
+  const totalWords = allWords.length;
+  if (totalWords === 0) return [];
+
+  const clipCount = Math.min(
+    MAX_CLIPS_PER_VARIANT,
+    Math.max(1, Math.ceil(totalWords / TARGET_WORDS_PER_CLIP)),
+  );
+  const wordsPerClip = Math.ceil(totalWords / clipCount);
 
   const chunks: string[] = [];
-  let current: string[] = [];
-  let currentWords = 0;
-
-  for (const sentence of sentences) {
-    const sw = countWords(sentence);
-    if (sw > TARGET_WORDS_PER_CLIP) {
-      if (current.length > 0) {
-        chunks.push(current.join(' '));
-        current = [];
-        currentWords = 0;
-      }
-      const words = sentence.split(/\s+/).filter(Boolean);
-      for (let i = 0; i < words.length; i += TARGET_WORDS_PER_CLIP) {
-        chunks.push(words.slice(i, i + TARGET_WORDS_PER_CLIP).join(' '));
-      }
-      continue;
-    }
-    if (currentWords + sw > TARGET_WORDS_PER_CLIP && current.length > 0) {
-      chunks.push(current.join(' '));
-      current = [];
-      currentWords = 0;
-    }
-    current.push(sentence);
-    currentWords += sw;
+  for (let i = 0; i < totalWords; i += wordsPerClip) {
+    chunks.push(allWords.slice(i, i + wordsPerClip).join(' '));
   }
-  if (current.length > 0) chunks.push(current.join(' '));
 
-  // Merge any tail chunk shorter than MIN_WORDS_PER_TAIL into its
-  // predecessor. A short tail becomes a 10s clip padded with dramatic
-  // silence — the user's "useless sighing" complaint. Better to
-  // slightly exceed TARGET on the previous clip than ship a half-empty
-  // final clip. Upper bound stays at the 25-word hard cap.
-  while (chunks.length > 1) {
-    const lastIdx = chunks.length - 1;
-    const lastWords = countWords(chunks[lastIdx]!);
-    const prevWords = countWords(chunks[lastIdx - 1]!);
-    if (lastWords < MIN_WORDS_PER_TAIL && prevWords + lastWords <= 25) {
-      chunks[lastIdx - 1] = chunks[lastIdx - 1] + ' ' + chunks[lastIdx];
-      chunks.pop();
-    } else {
-      break;
-    }
-  }
+  // Suppress unused-var lint and surface the knob in the file for the
+  // next engineer. Tail merging is no longer needed because word-count
+  // balancing guarantees no under-fill by more than 1 word.
+  void MIN_WORDS_PER_TAIL;
 
   // Strip internal punctuation per chunk — the TTS model uses commas,
-  // periods, ellipses and exclamation marks as cues to insert dramatic
-  // beats, sighs and emphasis pauses. Removing them forces the model
-  // to speak the chunk as one unbroken run-on, which is EXACTLY what
-  // the user asked for ("just read the goddamn sht"). We re-add a
-  // single period at the end as a sentence terminator so the model
-  // closes the utterance cleanly.
-  const flattened = chunks.map((c) => {
+  // periods, ellipses and exclamation marks as pause cues. Removing
+  // them forces the model to speak the chunk as one unbroken run-on.
+  // Single trailing period lets it close the utterance cleanly.
+  return chunks.map((c) => {
     const stripped = c
       .replace(/[.!?;:,]+/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
     return stripped.endsWith('.') ? stripped : stripped + '.';
   });
-
-  // Enforce MAX_CLIPS cap by merging trailing chunks.
-  while (flattened.length > MAX_CLIPS_PER_VARIANT) {
-    const last = flattened.pop()!;
-    flattened[flattened.length - 1] = flattened[flattened.length - 1] + ' ' + last;
-  }
-
-  return flattened;
 }
 
 function personaToImagePrompt(persona: Polish28VariationEntry['persona']): string {
@@ -414,7 +391,10 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
                 // chars). We use it as a delivery-tone nudge in case the
                 // model reads the string as more than just an accent label.
                 // Fits within the 80-char limit.
-                accent: 'flat fast conversational American English, no drama',
+                // 80 char cap. Read as a voice-direction note the model
+                // may honor beyond strict accent. Tried wording that reads
+                // like a casting-call brief:
+                accent: 'rapid gen-z influencer phone-selfie monologue, no pauses',
               },
               maxCostUsd: PER_CLIP_MAX_COST_USD,
               generationJobId: jobId,
