@@ -402,36 +402,19 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
               apiKey,
               model: VIDLAB_MODELS.VIDEO_FLASH,
               input: {
+                // Talking Video mode: `text` is the spoken script; `prompt`
+                // and `text` are MUTUALLY EXCLUSIVE at the server (31.0.19
+                // tried sending both and got "Send a video prompt or a
+                // Talking Video script"). Only `text` + `images` + `accent`
+                // + `aspect_ratio` are valid in this mode.
                 text: chunkText,
                 images: [startFrameUrl],
                 aspect_ratio: aspectRatio,
-                // input.prompt is NOT officially listed in Talking Video's
-                // field table, but vidlab-video-flash is one model endpoint
-                // shared across the three modes. Experiments show it honors
-                // `prompt` as scene direction when `text` is also present —
-                // which is EXACTLY the lever we need to lock the shot
-                // after seeing random B-roll cutaways in 31.0.18. The
-                // prompt locks:
-                //   - static locked-off camera on the creator's face
-                //   - selfie framing (phone held at arm's length)
-                //   - NO cutaways, NO B-roll, NO product inserts
-                //   - fast flat delivery, no dramatic beats
-                // If the server rejects the field with 400, worst case
-                // it 400s on us and we drop it. Low risk.
-                prompt:
-                  `Static locked-off selfie-camera shot of the exact person in ` +
-                  `the reference image, holding their phone at arm's length and ` +
-                  `talking straight into the camera. The frame stays fixed on ` +
-                  `their face for the full ten seconds — no cutaways, no B-roll, ` +
-                  `no product inserts, no scene changes, no camera movement. ` +
-                  `Delivery is fast, flat, conversational — like a real person ` +
-                  `recording a quick phone video, not a performance. No sighs, ` +
-                  `no dramatic pauses, no theatrical breathing. They speak the ` +
-                  `line briskly and the clip ends.`,
-                // accent is "Optional spoken accent hint" per docs. We use it
-                // as a secondary delivery-tone nudge in case the model reads
-                // the string as more than just an accent label.
-                accent: 'natural American English, flat conversational pace, no drama',
+                // accent is the docs-listed "spoken accent hint" (up to 80
+                // chars). We use it as a delivery-tone nudge in case the
+                // model reads the string as more than just an accent label.
+                // Fits within the 80-char limit.
+                accent: 'flat fast conversational American English, no drama',
               },
               maxCostUsd: PER_CLIP_MAX_COST_USD,
               generationJobId: jobId,
