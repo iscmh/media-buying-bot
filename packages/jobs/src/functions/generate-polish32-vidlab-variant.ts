@@ -34,6 +34,7 @@
  */
 import { Buffer } from 'node:buffer';
 import {
+  approveVidlabSystemRun,
   submitVidlabGeneration,
   pollVidlabGeneration,
   submitVidlabSystemRun,
@@ -335,7 +336,36 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
           finalVideoUrl = pollResult.videoUrl;
           break;
         }
-        // queued / running / needs_approval (shouldn't happen in pipeline mode) — sleep and retry.
+        // needs_approval: pipeline mode DOES still pause on the quote-
+        // approval checkpoint (VidLab holds ~50 credits for the run's
+        // total until a human approves). We set max_price_usd=$3 at
+        // submit so the ceiling's already enforced — auto-approve with
+        // runRest so the run carries on autonomously. One approve per
+        // quote checkpoint; status flips to running on the next poll.
+        if (pollResult.status === 'needs_approval') {
+          await guardedStepRun(step, `approve-creator-ugc-${stepSuffix}-${attempt}`, async () => {
+            const apiKey = resolveVidlabApiKey();
+            try {
+              await approveVidlabSystemRun({
+                userId,
+                apiKey,
+                runId: systemRunSubmit.runId,
+                runRest: true,
+              });
+              return safeInngestStepReturn({ approved: true });
+            } catch (err) {
+              const message = err instanceof VidlabClientError ? err.message : String(err);
+              throw new Error(`approve-creator-ugc: ${message}`);
+            }
+          });
+          // Short sleep so the server registers the approval before the
+          // next poll (VidLab's state machine takes a beat to flip to
+          // running after approve). No poll-interval wait — the approve
+          // itself just happened.
+          await step.sleep(`post-approve-${stepSuffix}-${attempt}`, '5s');
+          continue;
+        }
+        // queued / running / needs_input (without error) — sleep and retry.
         await step.sleep(
           `poll-wait-creator-ugc-${stepSuffix}-${attempt}`,
           `${SYSTEM_RUN_POLL_INTERVAL_SECONDS}s`,

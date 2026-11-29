@@ -1,6 +1,7 @@
 'use server';
 
 import {
+  approveVidlabSystemRun,
   pollVidlabGeneration,
   readVidlabSystemRun,
   submitVidlabGeneration,
@@ -311,6 +312,31 @@ export async function checkRawUgcStatusAction(runId: string): Promise<CheckRawUg
             : ''),
       };
     }
+    // Pipeline-mode runs still pause on the quote-approval checkpoint
+    // (VidLab holds ~50 credits for the run's total quote until approved).
+    // Admin page intent: no human in the loop, max_price_usd=$3 ceiling
+    // set at submit — auto-approve with runRest so the run carries on to
+    // completion. One approve call per quote checkpoint; status flips to
+    // running on the next poll.
+    if (run.status === 'needs_approval') {
+      try {
+        await withTransientRetry(() =>
+          approveVidlabSystemRun({ userId, apiKey, runId, runRest: true }),
+        );
+      } catch (err) {
+        // Non-fatal — next poll tries again. But surface a non-transient
+        // approve error (e.g. insufficient_credit at approval time) so the
+        // admin doesn't sit watching forever.
+        if (err instanceof VidlabClientError && err.kind !== 'vidlab_transient') {
+          return {
+            ok: false,
+            status: 'failed',
+            errorMessage: `Auto-approve failed (${err.kind}): ${err.message}`,
+          };
+        }
+      }
+      return { ok: true, status: 'processing' };
+    }
     if (run.status === 'succeeded') {
       const videoUrl = run.output?.videos?.[0]?.url;
       if (!videoUrl) {
@@ -322,7 +348,7 @@ export async function checkRawUgcStatusAction(runId: string): Promise<CheckRawUg
       }
       return { ok: true, status: 'completed', videoUrl };
     }
-    // queued | running | needs_input (without error) | needs_approval
+    // queued | running | needs_input (without error)
     return { ok: true, status: 'processing' };
   } catch (err) {
     if (err instanceof VidlabClientError) {
