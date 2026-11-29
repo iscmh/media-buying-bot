@@ -773,6 +773,61 @@ interface VidlabSystemRunResponse {
   data: VidlabSystemRun;
 }
 
+/**
+ * VidLab's system-runs API has been seen returning the run in a few
+ * shapes in the wild:
+ *   - { data: { id: "run_..", status, ... } }    (standard, matches /v1/generations)
+ *   - { id: "run_..", status, ... }              (flat — top-level run)
+ *   - { run: { id: "run_..", ... } }             (run-keyed envelope)
+ *   - { run_id: "run_..", status, ... }          (run_id alias)
+ *
+ * This extractor tries each shape and returns a normalized VidlabSystemRun.
+ * On miss we hand the caller `null` so it can throw a VidlabClientError
+ * that includes the raw body excerpt — makes real-world shape drift easy
+ * to diagnose without a deploy.
+ */
+function extractSystemRunFromBody(rawBody: unknown): VidlabSystemRun | null {
+  if (!rawBody || typeof rawBody !== 'object') return null;
+  const b = rawBody as Record<string, unknown>;
+
+  // Shape 1: { data: { id, status, ... } }
+  if (b.data && typeof b.data === 'object') {
+    const d = b.data as Record<string, unknown>;
+    if (typeof d.id === 'string') return b.data as VidlabSystemRun;
+    if (typeof d.run_id === 'string') {
+      return { ...(b.data as object), id: d.run_id } as VidlabSystemRun;
+    }
+  }
+
+  // Shape 2: { run: { id, status, ... } }
+  if (b.run && typeof b.run === 'object') {
+    const r = b.run as Record<string, unknown>;
+    if (typeof r.id === 'string') return b.run as VidlabSystemRun;
+  }
+
+  // Shape 3: flat top-level run with id
+  if (typeof b.id === 'string') return rawBody as VidlabSystemRun;
+
+  // Shape 4: flat top-level with run_id alias
+  if (typeof b.run_id === 'string') {
+    return { ...b, id: b.run_id } as VidlabSystemRun;
+  }
+
+  return null;
+}
+
+function describeRawBody(rawBody: unknown): string {
+  if (rawBody == null) return 'null';
+  if (typeof rawBody !== 'object') return `${typeof rawBody}: ${String(rawBody).slice(0, 200)}`;
+  try {
+    const keys = Object.keys(rawBody).slice(0, 8).join(',');
+    const excerpt = JSON.stringify(rawBody).slice(0, 400);
+    return `keys=[${keys}] body=${excerpt}`;
+  } catch {
+    return '(unserializable object)';
+  }
+}
+
 export interface SubmitVidlabSystemRunInput {
   userId: string;
   apiKey: string;
@@ -839,12 +894,12 @@ export async function submitVidlabSystemRun(
   if (!result.ok) {
     throw buildClientError(result, 'submitVidlabSystemRun');
   }
-  const run = result.data?.data;
-  if (!run || typeof run.id !== 'string') {
+  const run = extractSystemRunFromBody(result.rawBody);
+  if (!run) {
     throw new VidlabClientError({
       kind: 'vidlab_unknown',
       status: result.status,
-      message: 'submitVidlabSystemRun: malformed response (missing data.id)',
+      message: `submitVidlabSystemRun: could not extract run.id from response — ${describeRawBody(result.rawBody)}`,
       raw: result.rawBody,
     });
   }
@@ -867,12 +922,12 @@ export async function readVidlabSystemRun(input: {
   if (!result.ok) {
     throw buildClientError(result, 'readVidlabSystemRun');
   }
-  const run = result.data?.data;
+  const run = extractSystemRunFromBody(result.rawBody);
   if (!run) {
     throw new VidlabClientError({
       kind: 'vidlab_unknown',
       status: result.status,
-      message: 'readVidlabSystemRun: malformed response',
+      message: `readVidlabSystemRun: could not extract run from response — ${describeRawBody(result.rawBody)}`,
       raw: result.rawBody,
     });
   }
@@ -907,12 +962,12 @@ export async function approveVidlabSystemRun(input: {
   if (!result.ok) {
     throw buildClientError(result, 'approveVidlabSystemRun');
   }
-  const run = result.data?.data;
+  const run = extractSystemRunFromBody(result.rawBody);
   if (!run) {
     throw new VidlabClientError({
       kind: 'vidlab_unknown',
       status: result.status,
-      message: 'approveVidlabSystemRun: malformed response',
+      message: `approveVidlabSystemRun: could not extract run from response — ${describeRawBody(result.rawBody)}`,
       raw: result.rawBody,
     });
   }
