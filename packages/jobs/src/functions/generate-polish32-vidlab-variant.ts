@@ -79,12 +79,20 @@ const CLIP_POLL_WAIT_SECONDS = 60;
 const PER_CLIP_MAX_COST_USD = 0.25;
 const PER_CLIP_DURATION_SECONDS = 10.0;
 
-/** Script chunker target. vidlab-video-flash caps at ~25 words per
- * 10-second clip (longer scripts are refused by VidLab server-side
- * with a 400). We target 22 words per chunk to leave 12% headroom
- * for word-count estimation variance across accents and contractions.
+/**
+ * Script chunker target. vidlab-video-flash hard-caps at ~25 words per
+ * 10-second clip. We pack CLOSE to the cap (24) because every word
+ * short of the cap is time the model fills with dramatic padding —
+ * sighs, long breaths, beat pauses. 24 leaves just enough headroom
+ * for word-count estimation drift without sacrificing density.
+ *
+ * MIN_WORDS_PER_TAIL: any chunk below this threshold gets merged into
+ * the previous chunk at chunker time. A 5-word tail would otherwise
+ * become a 10-second clip that's 2s of speech + 8s of drama. Merging
+ * trades one extra clip's worth of density for killing the padding.
  */
-const TARGET_WORDS_PER_CLIP = 22;
+const TARGET_WORDS_PER_CLIP = 24;
+const MIN_WORDS_PER_TAIL = 15;
 
 /** How much to trim from the END of each clip before concatenating.
  * vidlab-video-flash ends each 10s clip with a natural breath/pause
@@ -171,7 +179,6 @@ function chunkScriptForVidlabFlash(script: string): string[] {
 
   for (const sentence of sentences) {
     const sw = countWords(sentence);
-    // Giant sentence: flush, then split at word boundaries.
     if (sw > TARGET_WORDS_PER_CLIP) {
       if (current.length > 0) {
         chunks.push(current.join(' '));
@@ -180,10 +187,7 @@ function chunkScriptForVidlabFlash(script: string): string[] {
       }
       const words = sentence.split(/\s+/).filter(Boolean);
       for (let i = 0; i < words.length; i += TARGET_WORDS_PER_CLIP) {
-        const sub = words.slice(i, i + TARGET_WORDS_PER_CLIP).join(' ');
-        // Sub-chunks that don't end on terminal punctuation get a
-        // comma so VidLab TTS flows into the next chunk's start.
-        chunks.push(/[.!?,]$/.test(sub) ? sub : sub + ',');
+        chunks.push(words.slice(i, i + TARGET_WORDS_PER_CLIP).join(' '));
       }
       continue;
     }
@@ -197,13 +201,45 @@ function chunkScriptForVidlabFlash(script: string): string[] {
   }
   if (current.length > 0) chunks.push(current.join(' '));
 
-  // Enforce MAX_CLIPS cap by merging trailing short chunks.
-  while (chunks.length > MAX_CLIPS_PER_VARIANT) {
-    const last = chunks.pop()!;
-    chunks[chunks.length - 1] = chunks[chunks.length - 1] + ' ' + last;
+  // Merge any tail chunk shorter than MIN_WORDS_PER_TAIL into its
+  // predecessor. A short tail becomes a 10s clip padded with dramatic
+  // silence — the user's "useless sighing" complaint. Better to
+  // slightly exceed TARGET on the previous clip than ship a half-empty
+  // final clip. Upper bound stays at the 25-word hard cap.
+  while (chunks.length > 1) {
+    const lastIdx = chunks.length - 1;
+    const lastWords = countWords(chunks[lastIdx]!);
+    const prevWords = countWords(chunks[lastIdx - 1]!);
+    if (lastWords < MIN_WORDS_PER_TAIL && prevWords + lastWords <= 25) {
+      chunks[lastIdx - 1] = chunks[lastIdx - 1] + ' ' + chunks[lastIdx];
+      chunks.pop();
+    } else {
+      break;
+    }
   }
 
-  return chunks;
+  // Strip internal punctuation per chunk — the TTS model uses commas,
+  // periods, ellipses and exclamation marks as cues to insert dramatic
+  // beats, sighs and emphasis pauses. Removing them forces the model
+  // to speak the chunk as one unbroken run-on, which is EXACTLY what
+  // the user asked for ("just read the goddamn sht"). We re-add a
+  // single period at the end as a sentence terminator so the model
+  // closes the utterance cleanly.
+  const flattened = chunks.map((c) => {
+    const stripped = c
+      .replace(/[.!?;:,]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return stripped.endsWith('.') ? stripped : stripped + '.';
+  });
+
+  // Enforce MAX_CLIPS cap by merging trailing chunks.
+  while (flattened.length > MAX_CLIPS_PER_VARIANT) {
+    const last = flattened.pop()!;
+    flattened[flattened.length - 1] = flattened[flattened.length - 1] + ' ' + last;
+  }
+
+  return flattened;
 }
 
 function personaToImagePrompt(persona: Polish28VariationEntry['persona']): string {
