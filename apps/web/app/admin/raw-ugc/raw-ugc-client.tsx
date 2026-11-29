@@ -196,9 +196,9 @@ export function RawUgcClient() {
             placeholder="Hair, wardrobe, expression, lighting, setting — anything visual."
           />
           <p className="text-fg-subtle mt-1 text-[11px]">
-            Nano Banana Pro renders this as the character still. Describe hair, wardrobe, lighting,
-            setting. Don't include gender/age/ethnicity words here — those live in the dropdowns
-            above.
+            VidLab ugc-image-1 renders this as a phone-shot character still. Describe hair,
+            wardrobe, lighting, setting. Don't include gender/age/ethnicity words here — those live
+            in the dropdowns above.
           </p>
         </div>
       </section>
@@ -217,8 +217,9 @@ export function RawUgcClient() {
           }
         />
         <p className="text-fg-subtle mt-1 text-[11px]">
-          First-person monologue. HeyGen Avatar IV TTS reads this literally — write the way the
-          person would actually say it on their phone. Up to ~2500 chars (HeyGen caps at 180 sec).
+          First-person monologue. VidLab Creator UGC reads this verbatim — write the way the person
+          would actually say it on their phone. Any length works; the system chains 10s clips
+          server-side.
         </p>
       </section>
 
@@ -242,14 +243,14 @@ export function RawUgcClient() {
         {state.kind === 'polling' && (
           <div className="text-fg-muted flex items-center gap-2 text-xs">
             <Loader2 className="h-3 w-3 animate-spin" />
-            Poll #{state.attempts + 1} · HeyGen Avatar IV renders take 10-22 min typically
+            Poll #{state.attempts + 1} · VidLab Creator UGC renders take 5-15 min for a 30-60s ad
             {state.voiceName && ` · voice: ${state.voiceName}`}
           </div>
         )}
         {state.kind === 'submitting' && (
           <div className="text-fg-muted flex items-center gap-2 text-xs">
             <Loader2 className="h-3 w-3 animate-spin" />
-            Nano Banana char → HeyGen upload → voice match → submit
+            ugc-image-1 start frame → Creator UGC system run
           </div>
         )}
       </div>
