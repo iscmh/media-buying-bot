@@ -261,8 +261,14 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
             apiKey,
             system: VIDLAB_SYSTEMS.CREATOR_UGC,
             prompt:
-              `Creator UGC ad. Spoken verbatim by the creator shown in the ` +
-              `reference image. Persona: ${entry.persona.age_range} ` +
+              `Creator UGC ad, filmed selfie-style on a phone by the creator ` +
+              `shown in the reference image. Say the script word-for-word at a ` +
+              `natural, conversational speaking pace — tight delivery, no added ` +
+              `sighs, no dramatic pauses, no filler words, no breathing beats ` +
+              `between sentences. Keep energy up and move through the script ` +
+              `briskly, like a real person talking to their phone, not a ` +
+              `theatrical performance. ` +
+              `Persona: ${entry.persona.age_range} ` +
               `${entry.persona.ethnicity} ${entry.persona.gender}, ` +
               `${entry.persona.look}.`,
             mode: 'pipeline',

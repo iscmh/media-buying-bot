@@ -263,8 +263,18 @@ export async function submitRawUgcAction(input: SubmitRawUgcInput): Promise<Subm
   // run WILL spend whatever it costs to finish, up to the balance.
   // In normal conditions that's $5-10 for a 30-60s ad.
   try {
+    // Delivery instructions go in the `prompt` (the system directive).
+    // `inputs.script` is the verbatim text to say. Pacing cues matter:
+    // without "no sighs, no pauses" guidance VidLab Creator UGC adds
+    // theatrical breaths and long gaps that bloat the video 30-50%
+    // beyond the natural read length (which = cost, at $0.02/sec).
     const promptLine =
-      `Creator UGC ad. Spoken verbatim by the creator shown in the reference image. ` +
+      `Creator UGC ad, filmed selfie-style on a phone by the creator shown ` +
+      `in the reference image. Say the script word-for-word at a natural, ` +
+      `conversational speaking pace — tight delivery, no added sighs, no ` +
+      `dramatic pauses, no filler words, no breathing beats between sentences. ` +
+      `Keep energy up and move through the script briskly, like a real person ` +
+      `talking to their phone, not a theatrical performance. ` +
       `Persona: ${input.ageRange} ${input.ethnicity} ${input.gender}, ${input.look.trim()}.`;
     const run = await withTransientRetry(() =>
       submitVidlabSystemRun({
