@@ -45,7 +45,10 @@ export async function logAiProviderApiCall(input: {
     | 'makeugc'
     // Polish-29.0.1 Commit 110: useapi.net proxy audit tag. One
     // bearer-token surface across every credit-costed model.
-    | 'useapi_net';
+    | 'useapi_net'
+    // Polish-31 PIVOT: VidLab unified API audit tag. Single bearer
+    // key fronting every top image/video/audio model + their Systems.
+    | 'vidlab';
   endpoint: string;
   method: string;
   requestBody?: Record<string, unknown>;

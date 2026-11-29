@@ -58,7 +58,13 @@ export type ProviderName =
   // Kling / Nano Banana / Veo / Runway / PixVerse / MiniMax /
   // Dreamina / Google Flow) via a single bearer-token surface
   // over api.useapi.net/v1.
-  | 'useapi_net';
+  | 'useapi_net'
+  // Polish-31 PIVOT: VidLab unified API. One key, one balance,
+  // every top image/video/audio model + their "Systems" (Creator
+  // UGC, Drama Ad, App Ad, …). Replaces our HeyGen Avatar IV +
+  // Nano Banana + Seedance + Google Flow BYOK stack with one
+  // bearer-token surface over vidlab.ai/v1.
+  | 'vidlab';
 
 export interface CallProviderInput {
   userId: string;
