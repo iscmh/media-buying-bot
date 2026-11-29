@@ -365,7 +365,12 @@ export interface TrimAndConcatResult {
  * fit Vercel's 50MB body cap on read — the same CRF 30 preset the
  * compress helper uses lands us at ~5-8 MB for a 30s composite.
  */
-export const FFMPEG_TRIM_CONCAT_TIMEOUT_MS = 120_000;
+// Polish-31.0.17: 13-clip concat on Vercel took >90s (the previous
+// COMPRESS-tier timeout the bug was accidentally applying). libx264
+// preset=faster at CRF 30 is still CPU-bound on serverless. 240s
+// covers up to the MAX_CLIPS_PER_VARIANT (20) ceiling, well under
+// the /api/inngest route's 300s maxDuration.
+export const FFMPEG_TRIM_CONCAT_TIMEOUT_MS = 240_000;
 
 function buildTrimConcatArgs(inputs: TrimAndConcatClip[], outputPath: string): string[] {
   const args: string[] = ['-y'];
@@ -510,12 +515,9 @@ export async function trimAndConcatVideos(
 async function runFfmpegWithTimeout(
   binary: string,
   args: readonly string[],
-  _timeoutMs: number,
+  timeoutMs: number,
 ): Promise<FfmpegSpawnResult> {
-  // Delegates to the shared runner; the compress-preset 90s timeout
-  // is close enough that we don't need a separate spawn path yet.
-  // `_timeoutMs` is kept for future tightening.
-  return runFfmpeg(binary, args);
+  return runFfmpeg(binary, args, timeoutMs);
 }
 
 interface FfmpegSpawnResult {
@@ -534,12 +536,20 @@ interface FfmpegSpawnResult {
  * Extracted so tests can override the spawner via
  * `__setFfmpegSpawnImplForTests`.
  */
-function runFfmpeg(binary: string, args: readonly string[]): Promise<FfmpegSpawnResult> {
+function runFfmpeg(
+  binary: string,
+  args: readonly string[],
+  timeoutMs: number = FFMPEG_COMPRESS_TIMEOUT_MS,
+): Promise<FfmpegSpawnResult> {
   const impl = _spawnImpl ?? defaultSpawnImpl;
-  return impl(binary, args);
+  return impl(binary, args, timeoutMs);
 }
 
-type FfmpegSpawnImpl = (binary: string, args: readonly string[]) => Promise<FfmpegSpawnResult>;
+type FfmpegSpawnImpl = (
+  binary: string,
+  args: readonly string[],
+  timeoutMs: number,
+) => Promise<FfmpegSpawnResult>;
 
 let _spawnImpl: FfmpegSpawnImpl | undefined;
 
@@ -552,7 +562,11 @@ export function __setFfmpegSpawnImplForTests(impl: FfmpegSpawnImpl | undefined):
   _spawnImpl = impl;
 }
 
-function defaultSpawnImpl(binary: string, args: readonly string[]): Promise<FfmpegSpawnResult> {
+function defaultSpawnImpl(
+  binary: string,
+  args: readonly string[],
+  timeoutMs: number,
+): Promise<FfmpegSpawnResult> {
   return new Promise<FfmpegSpawnResult>((resolve) => {
     let stderr = '';
     let settled = false;
@@ -577,10 +591,10 @@ function defaultSpawnImpl(binary: string, args: readonly string[]): Promise<Ffmp
       }
       finish({
         ok: false,
-        error: `ffmpeg timed out after ${FFMPEG_COMPRESS_TIMEOUT_MS}ms`,
+        error: `ffmpeg timed out after ${timeoutMs}ms`,
         stderr,
       });
-    }, FFMPEG_COMPRESS_TIMEOUT_MS);
+    }, timeoutMs);
     child.stderr?.on('data', (chunk: Buffer | string) => {
       // Cap stderr capture at 4KB so a runaway ffmpeg log tail
       // can't blow up the worker's memory.
