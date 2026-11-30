@@ -263,6 +263,10 @@ export const VIDLAB_MODELS = {
   SEEDANCE_FLASH: 'seedance-2.5-flash',
   // Google Nano Banana Pro — image gen fallback.
   NANO_BANANA_PRO: 'nano-banana-pro',
+  // VidLab Audio 1 — TTS at $0.005/sec. Used to generate a flat-delivery
+  // voice reference that gets passed as input.audio to vidlab-video-flash
+  // (which clones voice character and pacing from the reference).
+  AUDIO: 'vidlab-audio-1',
 } as const;
 
 export type VidlabModelId = (typeof VIDLAB_MODELS)[keyof typeof VIDLAB_MODELS] | string;

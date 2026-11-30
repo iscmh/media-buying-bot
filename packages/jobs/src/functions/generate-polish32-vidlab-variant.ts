@@ -347,6 +347,35 @@ function chunkScriptForVidlabFlash(script: string): string[] {
   return chunks.map((c) => c.trim());
 }
 
+/**
+ * Build the vidlab-audio-1 prompt that generates our "flat delivery
+ * voice reference". The docs confirm input.audio on vidlab-video-flash
+ * is "the voice reference: the voice the person speaks in" — the model
+ * clones BOTH voice character and (empirically) pacing from this file.
+ *
+ * Without a reference, vidlab-video-flash uses its own default voice,
+ * which is where the dramatic beats + sighs come from. With a reference
+ * that ITSELF has flat, fast, no-pause delivery, the clip inherits
+ * that style.
+ *
+ * vidlab-audio-1's `prompt` carries BOTH the voice description AND the
+ * words to say (no separate pacing/accent param — it's all in the
+ * prompt). We generate ~10 seconds of densely packed, obviously-flat
+ * speech to serve as the delivery template.
+ */
+function buildVoiceReferencePrompt(persona: Polish28VariationEntry['persona']): string {
+  return (
+    `A ${persona.age_range} ${persona.ethnicity} ${persona.gender} talking into their phone camera as if recording a quick selfie video for Instagram. ` +
+    `Delivery is FAST and FLAT: back-to-back casual sentences at a brisk conversational pace, like a real person rushing to say something before they forget. ` +
+    `NO dramatic breathing. NO sighs. NO pauses between sentences. NO theatrical emphasis. NO slowing down for effect. ` +
+    `Energy is upbeat but not performative. Just a regular person talking fast. ` +
+    `They say: ` +
+    `"Okay so I'm gonna tell you something real quick and I need you to actually listen because this changed everything for me seriously no cap. ` +
+    `I've been using this product for like three weeks now and my whole routine is different I'm obsessed honestly bro. ` +
+    `Everyone keeps asking me what my secret is and I'm like this one thing right here that's literally it for real."`
+  );
+}
+
 function personaToImagePrompt(persona: Polish28VariationEntry['persona']): string {
   // Translate our persona spec into the kind of plain-English scene
   // ugc-image-1 expects. The model turns short descriptions into
@@ -504,6 +533,82 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
           `(${rewriteResult.reason ?? 'ok'})`,
       );
 
+      // ───── Step 2.6: Voice reference — THE sigh fix ─────
+      // Generate ~10s of flat-delivery audio via vidlab-audio-1. Pass as
+      // `input.audio` to every vidlab-video-flash clip below. Per
+      // input-fields.md: "audio on vidlab-video-flash: the voice
+      // reference for Talking Video. Optional there: if you leave it
+      // out, the model speaks in its own voice." The default voice is
+      // the one with the dramatic beats + sighs. A reference with fast,
+      // flat delivery tells the model "speak like this instead".
+      //
+      // vidlab-audio-1 cost: 10s × $0.005 = $0.05 per variant. The ad's
+      // gross cost goes from $1.50 → $1.55 — negligible for the fix.
+      const voiceReferenceSubmit = await guardedStepRun(
+        step,
+        `submit-voice-ref-${stepSuffix}`,
+        async () => {
+          const apiKey = resolveVidlabApiKey();
+          const { generation } = await submitVidlabGeneration({
+            userId,
+            apiKey,
+            model: VIDLAB_MODELS.AUDIO,
+            input: {
+              prompt: buildVoiceReferencePrompt(entry.persona),
+            },
+            // ~10s of speech × $0.005/s = $0.05. Cap at $0.10 for safety.
+            maxCostUsd: 0.1,
+            generationJobId: jobId,
+          });
+          return safeInngestStepReturn({ generationId: generation.id });
+        },
+      );
+
+      let voiceReferenceUrl: string | null = null;
+      for (let attempt = 0; attempt < CLIP_POLL_MAX_ATTEMPTS; attempt++) {
+        const pollResult = await guardedStepRun(
+          step,
+          `poll-voice-ref-${stepSuffix}-${attempt}`,
+          async () => {
+            const apiKey = resolveVidlabApiKey();
+            try {
+              const gen = await pollVidlabGeneration({
+                userId,
+                apiKey,
+                generationId: voiceReferenceSubmit.generationId,
+                waitSeconds: CLIP_POLL_WAIT_SECONDS,
+                generationJobId: jobId,
+              });
+              return safeInngestStepReturn({
+                status: gen.status,
+                url: gen.outputs?.[0]?.url ?? null,
+                errorMessage: gen.error?.message ?? null,
+                errorCode: gen.error?.code ?? null,
+              });
+            } catch (err) {
+              const message = err instanceof VidlabClientError ? err.message : String(err);
+              throw new Error(`poll-voice-ref: ${message}`);
+            }
+          },
+        );
+        if (pollResult.status === 'failed') {
+          // Not fatal — the video clips can still generate with the
+          // model's default voice. Log and continue without a reference.
+          console.warn(
+            `[polish32-vidlab-variant] v${variantIndex} voice-ref failed, ` +
+              `falling back to default voice: ${pollResult.errorMessage ?? pollResult.errorCode}`,
+          );
+          break;
+        }
+        if (pollResult.status === 'succeeded') {
+          voiceReferenceUrl = pollResult.url;
+          console.log(
+            `[polish32-vidlab-variant] v${variantIndex} voice-ref ready: ${voiceReferenceUrl}`,
+          );
+          break;
+        }
+      }
+
       // ───── Step 3: Chunk the (rewritten) script ─────
       const chunks = await guardedStepRun(step, `chunk-script-${stepSuffix}`, async () => {
         const cleanScript = sanitizeScriptForTightDelivery(rewriteResult.script);
@@ -532,23 +637,23 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
               userId,
               apiKey,
               model: VIDLAB_MODELS.VIDEO_FLASH,
+              // Build input conditionally: only include `audio` when the
+              // voice-ref generation succeeded. A null audio field would
+              // be rejected server-side as invalid_input; the default
+              // voice path still works (worse, but works).
               input: {
-                // Talking Video mode: `text` is the spoken script; `prompt`
-                // and `text` are MUTUALLY EXCLUSIVE at the server (31.0.19
-                // tried sending both and got "Send a video prompt or a
-                // Talking Video script"). Only `text` + `images` + `accent`
-                // + `aspect_ratio` are valid in this mode.
                 text: chunkText,
                 images: [startFrameUrl],
                 aspect_ratio: aspectRatio,
-                // accent is the docs-listed "spoken accent hint" (up to 80
-                // chars). We use it as a delivery-tone nudge in case the
-                // model reads the string as more than just an accent label.
-                // Fits within the 80-char limit.
-                // 80 char cap. Read as a voice-direction note the model
-                // may honor beyond strict accent. Tried wording that reads
-                // like a casting-call brief:
                 accent: 'rapid gen-z influencer phone-selfie monologue, no pauses',
+                // Voice reference per input-fields.md: "audio on
+                // vidlab-video-flash: the voice reference for Talking
+                // Video. Optional there: if you leave it out, the model
+                // speaks in its own voice." Pre-generated in Step 2.6
+                // via vidlab-audio-1 with a flat-delivery prompt — the
+                // model clones voice character AND pacing from this.
+                // THE documented path to controlling delivery.
+                ...(voiceReferenceUrl ? { audio: voiceReferenceUrl } : {}),
               },
               maxCostUsd: PER_CLIP_MAX_COST_USD,
               generationJobId: jobId,
