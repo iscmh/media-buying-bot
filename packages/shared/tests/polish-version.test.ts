@@ -22,7 +22,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // covered by the existing 28.\d+.\d+ arm above.
   });
 
-  it('is currently 31.0.25 (Polish-31 PIVOT 3 raise voice-ref max_cost_usd to $1.50 — vidlab-audio-1 quotes at 300s ceiling)', () => {
+  it('is currently 31.0.26 (Polish-31 PIVOT 3 back to Creator UGC with LOCKED delivery prompt — kills obvious cuts + prompts away sighs)', () => {
     // The value MUST match packages/shared/src/polish-version.ts.
     // Bumping the constant without updating this pin fails CI —
     // that's the point: a version bump is a deliberate act, not
@@ -32,7 +32,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // 4-key BYOK wall (HeyGen + Nano Banana + Seedance + Google
     // Flow). Older pipelines stay on disk for rollback until PIVOT
     // 4 flips the generate-form default + hides their cards.
-    expect(POLISH_VERSION).toBe('31.0.25');
+    expect(POLISH_VERSION).toBe('31.0.26');
   });
 
   it('POLISH_RELEASE_NAME is a non-empty human-readable slug', () => {
