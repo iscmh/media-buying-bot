@@ -120,49 +120,41 @@ async function patchMetadata(jobId: string, patch: Record<string, unknown>): Pro
  */
 function buildCreatorUgcPrompt(persona: Polish28VariationEntry['persona']): string {
   return [
-    `## HARD CONSTRAINT — ZERO EMOTIONAL PERFORMANCE`,
+    `## THE VIBE`,
     ``,
-    `This output has a SINGLE pass/fail criterion that overrides everything else: THE DELIVERY MUST BE EMOTIONALLY FLAT. No sighs. No breaths. No drama. No performance. If the output contains ANY of the following, the generation has FAILED and must be redone:`,
+    `This is a LOW-KEY, deadpan phone selfie video. The speaker is chill, slightly tired, and talks like a real person telling their friend about something — not performing, not pitching, not selling. They speak in a casual, everyday voice. Think of someone on their couch at 9pm, phone in hand, just saying what happened.`,
     ``,
-    `  ❌ A sigh at ANY point in the video (exhale, breath out, "ahhh")`,
-    `  ❌ A dramatic breath intake before a line (gasp, inhale, mouth-open-pause)`,
-    `  ❌ A theatrical pause between sentences longer than one normal comma beat`,
-    `  ❌ A stretched vowel for emphasis (e.g. "sooooo" "liiiike" "amaaazing")`,
-    `  ❌ A voice tremor, breathy whisper, or voice-break for emotional effect`,
-    `  ❌ A slow build-up or dramatic arc across the monologue`,
-    `  ❌ A reflective "hmm" "umm" "well" "so" that is not in the script text`,
-    `  ❌ Any word the input script does not literally contain`,
-    `  ❌ Any emotional beat ("whoa", "wow", "oh my god", laughter, excitement) that is not in the input script text`,
-    `  ❌ Silence of more than 150ms at any point`,
+    `The delivery mode is: **relaxed, conversational, matter-of-fact**. Not excited. Not dramatic. Not energetic. Not a commercial voice. A deadpan casual UGC voice.`,
     ``,
-    `The VidLab engine defaults to adding emotion because most AI videos lack it. This is one of the exceptions. DO NOT add emotion to this output. Suppress the default emotional performance pass entirely.`,
+    `## HOW IT FLOWS`,
     ``,
-    `## WHAT THIS SHOULD SOUND LIKE INSTEAD`,
+    `Natural conversational pace. Sentences flow into each other at the speed a regular person talks when they're telling a friend a quick story. Brief rhythmic beats between sentences (like normal speech), but no drawn-out dramatic stops. The whole monologue feels continuous and off-the-cuff, like it was recorded in one casual take.`,
     ``,
-    `A text-to-speech engine delivering the script with human warmth but zero acting. Think "friend on a FaceTime call rushing to tell you something before their Uber pulls up", NOT "actor in a commercial reading a monologue". The voice is CONFIDENT, RELAXED, and MATTER-OF-FACT. Words run together naturally. Sentences chain back-to-back. If the script has a period, treat it as a comma — move straight into the next sentence with only a brief rhythmic beat, never a dramatic stop.`,
+    `Reference feel: a podcast host doing a chill sponsor read, a friend leaving a voice memo on their way home, a tired influencer telling the camera what they had for breakfast. NOT: a commercial, a TED Talk, an actor delivering a monologue, a dramatic reveal.`,
     ``,
-    `Reference models: a news anchor speed-reading a teleprompter, a podcast host doing a sponsor read at 1.25× speed, someone leaving a quick voice memo for a friend. NOT: TED Talk, award-acceptance speech, movie monologue, commercial voiceover.`,
+    `## WHAT TO AVOID`,
     ``,
-    `## WORD-FOR-WORD SCRIPT COMPLIANCE`,
+    `The VidLab engine tends to add theatrical performance by default. For this video, keep that dialed WAY down — but keep the delivery HUMAN, not robotic:`,
     ``,
-    `The script in inputs.script is the EXACT and ONLY source of what the person says. Say every word in it. Do NOT add any word that is not in it. In particular:`,
+    `- No dramatic sighs, no audible exhales for effect, no gasps before lines.`,
+    `- No long dramatic pauses mid-monologue. Beats between sentences are short — about the length of a comma, not a full stop.`,
+    `- No stretched vowels for emphasis ("sooooo", "liiiike"). Normal word lengths only.`,
+    `- No excited or breathy emotional delivery. The voice stays even and casual throughout.`,
+    `- No rising pitch for emphasis, no voice-cracks, no dramatic whispers.`,
+    `- No awkward long silences either — the speaker never hesitates, trails off, or forgets what they're saying. They just talk through the script casually and continuously.`,
+    `- No robotic text-to-speech monotone. There's still some human warmth and natural intonation — just NOT performative.`,
     ``,
-    `  ❌ No "so..." or "okay..." openers unless in the script`,
-    `  ❌ No "y'know?" or "right?" endings unless in the script`,
-    `  ❌ No laughter, no emotional reactions, no vocal fillers`,
-    `  ❌ No "but yeah" or "anyways" transitions`,
+    `## SCRIPT`,
+    ``,
+    `Say the script in inputs.script word-for-word in the chill deadpan voice described above. Don't add filler the script doesn't have ("so...", "okay...", "y'know?", laughter, "oh my god"). Don't skip anything. Just speak it the way a tired-but-friendly person would casually say it to a friend.`,
     ``,
     `## VISUAL`,
     ``,
-    `Static locked-off selfie-camera shot of the EXACT person in the reference image, holding their phone at arm's length. Frame stays fixed on their face for the entire video — no zooms, no pushes, no camera movement. NO cutaways to B-roll. NO product inserts. NO scene changes. NO text overlays. Clean invisible transitions between internal takes — no fades, no cuts to black, no stylized edits. Natural amateur-camera look: shot on a phone, slightly imperfect framing, real room lighting. Just the person talking into the camera for the entire duration.`,
+    `Static locked-off selfie-camera shot of the EXACT person in the reference image, holding their phone at arm's length. Frame stays fixed on their face for the entire video. No zooms, no camera movement, no cutaways to B-roll, no product inserts, no scene changes, no text overlays. Clean invisible transitions between internal takes — no visible cuts, fades, or edits. Shot on a phone, amateur framing, natural lighting. Just the person casually talking.`,
     ``,
     `## PERSONA`,
     ``,
-    `${persona.age_range} ${persona.ethnicity} ${persona.gender}, ${persona.look}.`,
-    ``,
-    `## FINAL REMINDER`,
-    ``,
-    `DO. NOT. ADD. SIGHS. DO. NOT. ADD. BREATHS. DO. NOT. ADD. DRAMATIC. PAUSES. The script will speak itself through this person's voice, flat and continuous, from first word to last word, with no added performance. Default emotional-delivery pass is OFF for this one.`,
+    `${persona.age_range} ${persona.ethnicity} ${persona.gender}, ${persona.look}. Vibe is tired-friend-telling-a-story, not energetic-influencer-doing-a-hook.`,
   ].join('\n');
 }
 
@@ -174,13 +166,13 @@ function buildCreatorUgcPrompt(persona: Polish28VariationEntry['persona']): stri
  */
 function buildCreatorUgcBrief(): string {
   return [
-    `ZERO EMOTIONAL PERFORMANCE. Flat delivery only. NO SIGHS, NO BREATHS, NO DRAMATIC PAUSES at any point in the video.`,
-    `The default emotional-delivery pass is OFF. Do not add emotion, breaths, exhales, gasps, laughter, or theatrical beats.`,
-    `Speaker is a regular person on their phone — fast, confident, continuous. Not an actor. Not performing. Not building drama.`,
-    `Script verbatim. Chain sentences back to back with only a comma-length beat between them, never a pause.`,
-    `Think news anchor speed-read or podcast sponsor-ad at 1.25× — flat, warm, rushed. Not TED Talk, not commercial.`,
-    `Static locked selfie camera on the creator's face for the ENTIRE video. No B-roll. No scene changes. No zooms.`,
-    `A single audible sigh, dramatic breath, or 1+ second pause = failed output.`,
+    `Chill, deadpan, low-key UGC phone selfie. A tired friend casually telling you about something, not an actor performing.`,
+    `Relaxed conversational pace with normal human intonation — just no theatrical delivery.`,
+    `No dramatic sighs, no gasps, no exaggerated breathing, no long pauses between sentences.`,
+    `No awkward silences either — speaker talks through the script continuously without hesitating or trailing off.`,
+    `Not robotic — still warm and human, just not performative. Think voice memo, not commercial.`,
+    `Script verbatim, nothing added, nothing skipped.`,
+    `Static locked selfie camera on the face. No B-roll, no cuts, no scene changes.`,
   ].join(' ');
 }
 
@@ -192,11 +184,10 @@ function pickSystemRunOutputUrl(run: VidlabSystemRun): string | null {
 
 function buildVoiceReferencePrompt(persona: Polish28VariationEntry['persona']): string {
   return (
-    `HARD CONSTRAINT: Zero emotional performance. The voice is flat, continuous, and conversational — like a text-to-speech reading at normal speed with slight human warmth. No sighs, no breaths, no dramatic pauses, no theatrical emphasis. Suppress the default emotion pass entirely.\n\n` +
-    `A ${persona.age_range} ${persona.ethnicity} ${persona.gender} talking into their phone camera — think podcast sponsor read at 1.25× speed, or a news anchor speed-reading a teleprompter. Words run together. Sentences chain back-to-back with only a brief comma-length beat between them. Never a long pause. Never a sigh. Never a gasp for breath. Never an emotional beat.\n\n` +
-    `Say this script continuously from first word to last, with absolute minimum silence between words and sentences:\n\n` +
-    `"Okay so I'm gonna tell you something real quick and I need you to actually listen because this changed everything for me seriously no cap. I've been using this product for like three weeks now and my whole routine is different I'm obsessed honestly bro. Everyone keeps asking me what my secret is and I'm like this one thing right here that's literally it for real."\n\n` +
-    `If the output has an audible sigh, breath intake, or silence longer than 150ms at any point, it has failed the brief.`
+    `A ${persona.age_range} ${persona.ethnicity} ${persona.gender} with a chill, low-key, deadpan voice — like a tired friend casually telling you about their day on a voice memo. The energy is relaxed and matter-of-fact, not excited or performative. ` +
+    `Delivery is natural conversational pace: sentences flow continuously into each other with only brief comma-length beats between them, never long dramatic stops. The voice has normal human warmth and intonation, just not theatrical. Not a commercial read, not a TED Talk — a friend on the couch telling a story.\n\n` +
+    `No dramatic sighs, no gasps, no exaggerated breathing, no stretched vowels for emphasis, no awkward hesitations. Just talk through the whole thing casually and continuously:\n\n` +
+    `"Okay so I'm gonna tell you something real quick because this honestly changed my whole routine. I've been using it for like three weeks now and everyone keeps asking me what I'm doing different. I'm just like yeah it's this one thing I started and it's been working so I'm sticking with it."`
   );
 }
 
