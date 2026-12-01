@@ -120,29 +120,49 @@ async function patchMetadata(jobId: string, patch: Record<string, unknown>): Pro
  */
 function buildCreatorUgcPrompt(persona: Polish28VariationEntry['persona']): string {
   return [
-    `This is an authentic UGC Instagram Reel filmed selfie-style by a real person on their iPhone. The creator talks straight into the camera at a NORMAL conversational pace like they are chatting with a friend who is right there with them.`,
+    `## HARD CONSTRAINT — ZERO EMOTIONAL PERFORMANCE`,
     ``,
-    `DELIVERY REQUIREMENTS (follow exactly — this is the most important part of the brief):`,
-    `- NO dramatic sighs, NO exaggerated breathing between sentences, NO theatrical pauses for effect.`,
-    `- NO slow build-ups, NO artificial emphasis, NO stretching words out for drama.`,
-    `- NO added filler emotion like "whoa", "wow", "oh my god" unless the word is LITERALLY in the script.`,
-    `- NO introspective "hmm" or "umm" beats between sentences.`,
-    `- Say the script WORD FOR WORD exactly as written. Do not add beats. Do not insert emotional stretches between lines.`,
-    `- The pace is CASUAL and CONTINUOUS — like someone recording a quick selfie video before they forget what they wanted to say.`,
-    `- Think "fast-talking influencer recording in the 30 seconds between errands", NOT "polished commercial actor delivering a monologue".`,
-    `- The speaker is RELAXED and MATTER-OF-FACT, not performing. Confident but not animated.`,
-    `- Voice has slight warmth but is otherwise emotionally flat. Casual, not theatrical.`,
+    `This output has a SINGLE pass/fail criterion that overrides everything else: THE DELIVERY MUST BE EMOTIONALLY FLAT. No sighs. No breaths. No drama. No performance. If the output contains ANY of the following, the generation has FAILED and must be redone:`,
     ``,
-    `VISUAL REQUIREMENTS:`,
-    `- Static locked-off selfie-camera shot of the EXACT person in the reference image, holding their phone at arm's length.`,
-    `- The frame stays fixed on their face for the entire video — no zooms, no pushes, no camera movement.`,
-    `- NO cutaways to B-roll. NO product inserts. NO scene changes. NO text overlays. Just the person talking.`,
-    `- Clean transitions between internal takes should be invisible: no fades, no cuts to black, no stylized edits.`,
-    `- Natural amateur-camera look: shot on a phone, slightly imperfect framing, real room lighting.`,
+    `  ❌ A sigh at ANY point in the video (exhale, breath out, "ahhh")`,
+    `  ❌ A dramatic breath intake before a line (gasp, inhale, mouth-open-pause)`,
+    `  ❌ A theatrical pause between sentences longer than one normal comma beat`,
+    `  ❌ A stretched vowel for emphasis (e.g. "sooooo" "liiiike" "amaaazing")`,
+    `  ❌ A voice tremor, breathy whisper, or voice-break for emotional effect`,
+    `  ❌ A slow build-up or dramatic arc across the monologue`,
+    `  ❌ A reflective "hmm" "umm" "well" "so" that is not in the script text`,
+    `  ❌ Any word the input script does not literally contain`,
+    `  ❌ Any emotional beat ("whoa", "wow", "oh my god", laughter, excitement) that is not in the input script text`,
+    `  ❌ Silence of more than 150ms at any point`,
     ``,
-    `PERSONA: ${persona.age_range} ${persona.ethnicity} ${persona.gender}, ${persona.look}.`,
+    `The VidLab engine defaults to adding emotion because most AI videos lack it. This is one of the exceptions. DO NOT add emotion to this output. Suppress the default emotional performance pass entirely.`,
     ``,
-    `SCRIPT: see inputs.script. Say it verbatim. The script is the ONLY source of what the person says — do not add greetings, outros, taglines, calls to action, or any other words the script does not contain.`,
+    `## WHAT THIS SHOULD SOUND LIKE INSTEAD`,
+    ``,
+    `A text-to-speech engine delivering the script with human warmth but zero acting. Think "friend on a FaceTime call rushing to tell you something before their Uber pulls up", NOT "actor in a commercial reading a monologue". The voice is CONFIDENT, RELAXED, and MATTER-OF-FACT. Words run together naturally. Sentences chain back-to-back. If the script has a period, treat it as a comma — move straight into the next sentence with only a brief rhythmic beat, never a dramatic stop.`,
+    ``,
+    `Reference models: a news anchor speed-reading a teleprompter, a podcast host doing a sponsor read at 1.25× speed, someone leaving a quick voice memo for a friend. NOT: TED Talk, award-acceptance speech, movie monologue, commercial voiceover.`,
+    ``,
+    `## WORD-FOR-WORD SCRIPT COMPLIANCE`,
+    ``,
+    `The script in inputs.script is the EXACT and ONLY source of what the person says. Say every word in it. Do NOT add any word that is not in it. In particular:`,
+    ``,
+    `  ❌ No "so..." or "okay..." openers unless in the script`,
+    `  ❌ No "y'know?" or "right?" endings unless in the script`,
+    `  ❌ No laughter, no emotional reactions, no vocal fillers`,
+    `  ❌ No "but yeah" or "anyways" transitions`,
+    ``,
+    `## VISUAL`,
+    ``,
+    `Static locked-off selfie-camera shot of the EXACT person in the reference image, holding their phone at arm's length. Frame stays fixed on their face for the entire video — no zooms, no pushes, no camera movement. NO cutaways to B-roll. NO product inserts. NO scene changes. NO text overlays. Clean invisible transitions between internal takes — no fades, no cuts to black, no stylized edits. Natural amateur-camera look: shot on a phone, slightly imperfect framing, real room lighting. Just the person talking into the camera for the entire duration.`,
+    ``,
+    `## PERSONA`,
+    ``,
+    `${persona.age_range} ${persona.ethnicity} ${persona.gender}, ${persona.look}.`,
+    ``,
+    `## FINAL REMINDER`,
+    ``,
+    `DO. NOT. ADD. SIGHS. DO. NOT. ADD. BREATHS. DO. NOT. ADD. DRAMATIC. PAUSES. The script will speak itself through this person's voice, flat and continuous, from first word to last word, with no added performance. Default emotional-delivery pass is OFF for this one.`,
   ].join('\n');
 }
 
@@ -154,11 +174,13 @@ function buildCreatorUgcPrompt(persona: Polish28VariationEntry['persona']): stri
  */
 function buildCreatorUgcBrief(): string {
   return [
-    `Flat conversational delivery, zero drama.`,
-    `Speaker records a quick phone selfie — rushed but relaxed, not performed.`,
-    `No sighs. No dramatic pauses. No theatrical breathing. No slowing down for effect.`,
-    `Say the script verbatim at a natural brisk pace. Nothing added, nothing stretched.`,
-    `Static locked camera on the creator's face. No B-roll, no scene changes.`,
+    `ZERO EMOTIONAL PERFORMANCE. Flat delivery only. NO SIGHS, NO BREATHS, NO DRAMATIC PAUSES at any point in the video.`,
+    `The default emotional-delivery pass is OFF. Do not add emotion, breaths, exhales, gasps, laughter, or theatrical beats.`,
+    `Speaker is a regular person on their phone — fast, confident, continuous. Not an actor. Not performing. Not building drama.`,
+    `Script verbatim. Chain sentences back to back with only a comma-length beat between them, never a pause.`,
+    `Think news anchor speed-read or podcast sponsor-ad at 1.25× — flat, warm, rushed. Not TED Talk, not commercial.`,
+    `Static locked selfie camera on the creator's face for the ENTIRE video. No B-roll. No scene changes. No zooms.`,
+    `A single audible sigh, dramatic breath, or 1+ second pause = failed output.`,
   ].join(' ');
 }
 
@@ -170,14 +192,11 @@ function pickSystemRunOutputUrl(run: VidlabSystemRun): string | null {
 
 function buildVoiceReferencePrompt(persona: Polish28VariationEntry['persona']): string {
   return (
-    `A ${persona.age_range} ${persona.ethnicity} ${persona.gender} talking into their phone camera as if recording a quick selfie video for Instagram. ` +
-    `Delivery is FAST and FLAT: back-to-back casual sentences at a brisk conversational pace, like a real person rushing to say something before they forget. ` +
-    `NO dramatic breathing. NO sighs. NO pauses between sentences. NO theatrical emphasis. NO slowing down for effect. ` +
-    `Energy is upbeat but not performative. Just a regular person talking fast. ` +
-    `They say: ` +
-    `"Okay so I'm gonna tell you something real quick and I need you to actually listen because this changed everything for me seriously no cap. ` +
-    `I've been using this product for like three weeks now and my whole routine is different I'm obsessed honestly bro. ` +
-    `Everyone keeps asking me what my secret is and I'm like this one thing right here that's literally it for real."`
+    `HARD CONSTRAINT: Zero emotional performance. The voice is flat, continuous, and conversational — like a text-to-speech reading at normal speed with slight human warmth. No sighs, no breaths, no dramatic pauses, no theatrical emphasis. Suppress the default emotion pass entirely.\n\n` +
+    `A ${persona.age_range} ${persona.ethnicity} ${persona.gender} talking into their phone camera — think podcast sponsor read at 1.25× speed, or a news anchor speed-reading a teleprompter. Words run together. Sentences chain back-to-back with only a brief comma-length beat between them. Never a long pause. Never a sigh. Never a gasp for breath. Never an emotional beat.\n\n` +
+    `Say this script continuously from first word to last, with absolute minimum silence between words and sentences:\n\n` +
+    `"Okay so I'm gonna tell you something real quick and I need you to actually listen because this changed everything for me seriously no cap. I've been using this product for like three weeks now and my whole routine is different I'm obsessed honestly bro. Everyone keeps asking me what my secret is and I'm like this one thing right here that's literally it for real."\n\n` +
+    `If the output has an audible sigh, breath intake, or silence longer than 150ms at any point, it has failed the brief.`
   );
 }
 
