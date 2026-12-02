@@ -72,9 +72,12 @@ const CLIP_POLL_MAX_ATTEMPTS = 10;
 const CLIP_POLL_WAIT_SECONDS = 60;
 
 /** Creator UGC system runs: chain N clips + voice pass internally.
- * No wait=N analog; plain 20s poll interval. 60 attempts × 20s = 20min
- * ceiling, which covers up to a 3-minute ad with media:'fast'. */
-const SYSTEM_RUN_POLL_MAX_ATTEMPTS = 60;
+ * No wait=N analog; plain 20s poll interval. 120 attempts × 20s =
+ * 40min ceiling. 31.0.29 at 20min timed out on a run that VidLab was
+ * still processing — bumped to 40min to cover long-tail render times
+ * on media:'fast'. Script length is the big factor; a 90s ad with
+ * voice-ref clone can take 15-25 min end-to-end on VidLab's side. */
+const SYSTEM_RUN_POLL_MAX_ATTEMPTS = 120;
 const SYSTEM_RUN_POLL_INTERVAL_SECONDS = 20;
 
 export interface Polish32VidlabVariantEventPayload {
@@ -537,8 +540,11 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
       }
       if (!finalVideoUrl) {
         throw new Error(
-          `variant ${variantIndex} Creator UGC timed out after ` +
-            `${SYSTEM_RUN_POLL_MAX_ATTEMPTS} × ${SYSTEM_RUN_POLL_INTERVAL_SECONDS}s`,
+          `variant ${variantIndex} Creator UGC still running after ` +
+            `${SYSTEM_RUN_POLL_MAX_ATTEMPTS} × ${SYSTEM_RUN_POLL_INTERVAL_SECONDS}s ` +
+            `(${Math.round((SYSTEM_RUN_POLL_MAX_ATTEMPTS * SYSTEM_RUN_POLL_INTERVAL_SECONDS) / 60)} min). ` +
+            `Run may have completed on VidLab's side after our poll loop ended — ` +
+            `check https://vidlab.ai/runs/${systemRun.runId} directly.`,
         );
       }
 
