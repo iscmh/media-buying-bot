@@ -46,8 +46,8 @@ import {
   type VidlabGeneration,
   type VidlabSystemRun,
 } from '@mbb/ai-providers';
-import { trimAndConcatVideos } from '../lib/video-compress';
-import { uploadGeneratedVideoFromBuffer, uploadGeneratedVideoFromUrl } from '../lib/storage';
+import { removeSilencesFromMp4, trimAndConcatVideos } from '../lib/video-compress';
+import { uploadGeneratedVideoFromBuffer } from '../lib/storage';
 import { getDb, schema } from '@mbb/db';
 import { eq } from 'drizzle-orm';
 import { POLISH_VERSION } from '@mbb/shared';
@@ -727,16 +727,57 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
           );
         }
 
-        // ───── Step 5 (creator-ugc): Download + upload to Supabase ─────
-        // Creator UGC returns ONE finished mp4 at a 6h-TTL signed URL. Mirror
-        // to our own storage so the creative's fileUrl survives past 6h.
+        // ───── Step 5 (creator-ugc): Download + silence-strip + upload ─────
+        // Creator UGC chains 10s clips internally — each boundary leaves
+        // a dramatic "end of thought" beat (sigh/pause) that no amount
+        // of prompting the orchestrator could suppress (31.0.26-33). The
+        // fix: post-process the mp4 to detect >=500ms silent gaps at
+        // -30dB and cut them out, re-syncing audio+video. Natural
+        // comma-length pauses (<500ms) survive; dramatic clip-boundary
+        // silences get surgically removed.
+        //
+        // Implemented as a buffer round-trip inside a single Inngest step
+        // (no mp4 buffers crossing step boundaries — see polish29
+        // Commit 161 for the lesson). Download from VidLab's 6h signed
+        // URL → silence-strip via ffmpeg → upload trimmed buffer.
         uploaded = await guardedStepRun(step, `upload-final-${stepSuffix}`, async () => {
-          const r = await uploadGeneratedVideoFromUrl({
+          const dlRes = await fetch(finalVideoUrl!);
+          if (!dlRes.ok) {
+            throw new Error(`Download Creator UGC output failed: HTTP ${dlRes.status}`);
+          }
+          const rawBuffer = Buffer.from(await dlRes.arrayBuffer());
+
+          // Strip the dramatic gaps. On any failure we fall back to the
+          // raw buffer — the silence-strip is a quality enhancement, not
+          // a hard requirement; a worse-but-complete video beats a
+          // failed worker run.
+          const stripped = await removeSilencesFromMp4(rawBuffer, {
+            minSilenceSec: 0.5,
+            thresholdDb: -30,
+          });
+          if (stripped.wasProcessed) {
+            console.log(
+              `[polish32-vidlab-variant] v${variantIndex} silence-strip removed ` +
+                `${stripped.numCuts} gaps totaling ${stripped.silencesRemovedMs}ms ` +
+                `(${stripped.inputDurationMs}ms → ${stripped.outputDurationMs}ms) in ` +
+                `${stripped.processingMs}ms`,
+            );
+          } else if (stripped.error) {
+            console.warn(
+              `[polish32-vidlab-variant] v${variantIndex} silence-strip skipped: ` + stripped.error,
+            );
+          } else {
+            console.log(
+              `[polish32-vidlab-variant] v${variantIndex} silence-strip found no ` +
+                `qualifying silences in ${stripped.inputDurationMs}ms output`,
+            );
+          }
+
+          const r = await uploadGeneratedVideoFromBuffer({
             userId,
             jobId,
-            remoteUrl: finalVideoUrl!,
+            buffer: stripped.buffer,
             filename: `polish32-var${variantIndex}-creator-ugc`,
-            compress: true,
           });
           return safeInngestStepReturn({
             path: r.path,

@@ -631,3 +631,411 @@ function defaultSpawnImpl(
     });
   });
 }
+
+// ═══════════════════════════════════════════════════════════════════
+// Silence removal (jump-cut editing)
+// ═══════════════════════════════════════════════════════════════════
+//
+// Creator UGC chains 10-second vidlab-video-flash clips internally.
+// Each clip ends with an inherent "end of thought" beat — mouth closes,
+// brief silence, then the next clip starts with a fresh "start of
+// thought." Prompting the SYSTEM can't suppress this (prompt goes to
+// the orchestrator, not to each clip's generator).
+//
+// Fix: post-process the FINAL mp4. Detect silent gaps longer than a
+// minimum duration at an energy threshold low enough to catch the
+// end-of-clip pauses but high enough to keep natural inter-word
+// rhythm intact. Cut those gaps out, re-synced.
+//
+// Two-pass ffmpeg:
+//   Pass 1: silencedetect filter → parse stderr for silence_start/
+//           silence_end pairs.
+//   Pass 2: build a filter_complex that trim's each NON-silent segment
+//           from both video + audio streams, then concat's them all.
+//
+// Parameters tuned for the end-of-clip pattern (Dec 2026):
+//   minSilenceSec = 0.5s — catches dramatic pauses, keeps comma beats
+//   thresholdDb   = -30dB — catches soft silences AND inaudible breaths
+//                   but not quiet speech
+
+export interface RemoveSilencesClipDetection {
+  startSec: number;
+  endSec: number;
+  durationSec: number;
+}
+
+export interface RemoveSilencesResult {
+  buffer: Buffer;
+  wasProcessed: boolean;
+  /** Summed duration of silence removed, ms. */
+  silencesRemovedMs: number;
+  /** Number of silent ranges that were cut out. */
+  numCuts: number;
+  /** Original input duration (if detected), ms. */
+  inputDurationMs: number;
+  /** Final output duration, ms. */
+  outputDurationMs: number;
+  /** Wall-clock ms the whole pass took. */
+  processingMs: number;
+  /** Set when wasProcessed === false. Human-readable reason. */
+  error?: string;
+  /** For telemetry — the silences we found. */
+  detections: RemoveSilencesClipDetection[];
+}
+
+/**
+ * Detect silent ranges in an mp4 via ffmpeg silencedetect. Returns
+ * parsed {startSec, endSec} pairs. Doesn't write any file beyond the
+ * input temp — pass 1 only reads.
+ *
+ * ffmpeg silencedetect log lines look like:
+ *   [silencedetect @ 0x7fb] silence_start: 9.234
+ *   [silencedetect @ 0x7fb] silence_end: 10.112 | silence_duration: 0.878
+ */
+async function detectSilences(
+  ffmpegPath: string,
+  inputPath: string,
+  minSilenceSec: number,
+  thresholdDb: number,
+  timeoutMs: number,
+): Promise<{
+  silences: RemoveSilencesClipDetection[];
+  inputDurationMs: number;
+  stderr: string;
+  ok: boolean;
+  error?: string;
+}> {
+  return new Promise((resolve) => {
+    let stderr = '';
+    const silences: RemoveSilencesClipDetection[] = [];
+    let currentStart: number | null = null;
+    let inputDurationMs = 0;
+
+    const args = [
+      '-hide_banner',
+      '-nostats',
+      '-i',
+      inputPath,
+      '-af',
+      `silencedetect=n=${thresholdDb}dB:d=${minSilenceSec}`,
+      '-f',
+      'null',
+      '-',
+    ];
+
+    let child;
+    try {
+      child = spawn(ffmpegPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    } catch (err) {
+      resolve({
+        silences: [],
+        inputDurationMs: 0,
+        stderr: '',
+        ok: false,
+        error: `silencedetect spawn threw: ${err instanceof Error ? err.message : String(err)}`,
+      });
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // noop
+      }
+      resolve({
+        silences,
+        inputDurationMs,
+        stderr,
+        ok: false,
+        error: `silencedetect timed out after ${timeoutMs}ms`,
+      });
+    }, timeoutMs);
+
+    // Uncapped stderr capture — silencedetect output grows with duration
+    // but each line is ~80 bytes so even a 5min ad fits well under 64KB.
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      stderr += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      if (stderr.length > 65536) {
+        // Hard cap to prevent memory blowups; parse what we have.
+        stderr = stderr.slice(-65536);
+      }
+    });
+
+    child.on('error', (err: NodeJS.ErrnoException) => {
+      clearTimeout(timer);
+      resolve({
+        silences: [],
+        inputDurationMs: 0,
+        stderr,
+        ok: false,
+        error: `silencedetect spawn error: ${err.message}`,
+      });
+    });
+
+    child.on('exit', (code) => {
+      clearTimeout(timer);
+      // Parse stderr for silence_start / silence_end pairs + duration.
+      const durationRe = /Duration:\s*(\d+):(\d+):([\d.]+)/;
+
+      const durationMatch = durationRe.exec(stderr);
+      if (durationMatch) {
+        const h = Number(durationMatch[1]);
+        const m = Number(durationMatch[2]);
+        const s = Number(durationMatch[3]);
+        inputDurationMs = Math.round((h * 3600 + m * 60 + s) * 1000);
+      }
+
+      // Walk through the stderr lines in order, pairing starts with ends.
+      const lines = stderr.split('\n');
+      for (const line of lines) {
+        const startMatch = /silence_start:\s*([\d.]+)/.exec(line);
+        const endMatch = /silence_end:\s*([\d.]+)/.exec(line);
+        if (startMatch) {
+          currentStart = Number(startMatch[1]);
+        } else if (endMatch && currentStart !== null) {
+          const endSec = Number(endMatch[1]);
+          silences.push({
+            startSec: currentStart,
+            endSec,
+            durationSec: endSec - currentStart,
+          });
+          currentStart = null;
+        }
+      }
+
+      if (code === 0 || code === null) {
+        resolve({ silences, inputDurationMs, stderr, ok: true });
+      } else {
+        resolve({
+          silences,
+          inputDurationMs,
+          stderr,
+          ok: false,
+          error: `silencedetect exited with code ${code}`,
+        });
+      }
+    });
+  });
+}
+
+/**
+ * Build the pass-2 filter_complex that trims each non-silent segment
+ * from video+audio and concats them.
+ *
+ * Segments = time ranges BETWEEN silences:
+ *   [0 → silence[0].start],
+ *   [silence[0].end → silence[1].start],
+ *   ...
+ *   [silence[N-1].end → inputDuration]
+ *
+ * Skips zero-length segments (consecutive silences at the same cursor).
+ */
+function buildSilenceRemovalFilter(
+  silences: RemoveSilencesClipDetection[],
+  inputDurationSec: number,
+): { filter: string; segmentCount: number } {
+  const segments: Array<{ start: number; end: number }> = [];
+  let cursor = 0;
+  for (const s of silences) {
+    if (s.startSec > cursor) {
+      segments.push({ start: cursor, end: s.startSec });
+    }
+    cursor = s.endSec;
+  }
+  if (inputDurationSec > cursor) {
+    segments.push({ start: cursor, end: inputDurationSec });
+  }
+  // Filter out effectively-zero segments (<50ms) — ffmpeg trim with
+  // end<=start produces an empty stream which breaks concat.
+  const nonTrivial = segments.filter((s) => s.end - s.start > 0.05);
+
+  const parts: string[] = [];
+  for (let i = 0; i < nonTrivial.length; i++) {
+    const seg = nonTrivial[i]!;
+    parts.push(`[0:v]trim=start=${seg.start}:end=${seg.end},setpts=PTS-STARTPTS[v${i}]`);
+    parts.push(`[0:a]atrim=start=${seg.start}:end=${seg.end},asetpts=PTS-STARTPTS[a${i}]`);
+  }
+  const streamRefs = Array.from({ length: nonTrivial.length }, (_, i) => `[v${i}][a${i}]`).join('');
+  parts.push(`${streamRefs}concat=n=${nonTrivial.length}:v=1:a=1[outv][outa]`);
+  return { filter: parts.join(';'), segmentCount: nonTrivial.length };
+}
+
+/**
+ * Pass 2: run ffmpeg with the pre-built filter_complex to produce the
+ * silence-removed output file. Uses the same encoding preset as
+ * trimAndConcatVideos so the output plays identically.
+ */
+async function applySilenceRemovalFilter(
+  ffmpegPath: string,
+  inputPath: string,
+  outputPath: string,
+  filter: string,
+  timeoutMs: number,
+): Promise<FfmpegSpawnResult> {
+  const args = [
+    '-y',
+    '-i',
+    inputPath,
+    '-filter_complex',
+    filter,
+    '-map',
+    '[outv]',
+    '-map',
+    '[outa]',
+    '-c:v',
+    'libx264',
+    '-preset',
+    'faster',
+    '-crf',
+    '30',
+    '-maxrate',
+    '1500k',
+    '-bufsize',
+    '3000k',
+    '-c:a',
+    'aac',
+    '-b:a',
+    '96k',
+    '-movflags',
+    '+faststart',
+    outputPath,
+  ];
+  return runFfmpegWithTimeout(ffmpegPath, args, timeoutMs);
+}
+
+export const REMOVE_SILENCES_TIMEOUT_MS = 240_000;
+
+/**
+ * Remove silent gaps longer than `minSilenceSec` from an mp4 buffer.
+ * Two-pass ffmpeg: silencedetect → filter_complex trim+concat.
+ *
+ * Returns the ORIGINAL buffer with `wasProcessed: false` on any
+ * failure OR when no silences meet the threshold — never throws.
+ * Caller should always use `result.buffer` regardless of
+ * `wasProcessed`; the field is for telemetry + logging only.
+ */
+export async function removeSilencesFromMp4(
+  input: Buffer,
+  opts: {
+    minSilenceSec?: number;
+    thresholdDb?: number;
+    timeoutMs?: number;
+  } = {},
+): Promise<RemoveSilencesResult> {
+  const minSilenceSec = opts.minSilenceSec ?? 0.5;
+  const thresholdDb = opts.thresholdDb ?? -30;
+  const timeoutMs = opts.timeoutMs ?? REMOVE_SILENCES_TIMEOUT_MS;
+  const t0 = nowMs();
+
+  const baseResult: RemoveSilencesResult = {
+    buffer: input,
+    wasProcessed: false,
+    silencesRemovedMs: 0,
+    numCuts: 0,
+    inputDurationMs: 0,
+    outputDurationMs: 0,
+    processingMs: 0,
+    detections: [],
+  };
+
+  if (input.byteLength === 0) {
+    return { ...baseResult, error: 'empty input buffer' };
+  }
+
+  const ffmpegPath = resolveFfmpegPath();
+  let workDir: string | undefined;
+  try {
+    workDir = await mkdtemp(join(tmpdir(), 'mbb-sr-'));
+    const inputPath = join(workDir, 'in.mp4');
+    const outputPath = join(workDir, 'out.mp4');
+    await writeFile(inputPath, input);
+
+    // Pass 1: silencedetect
+    const detect = await detectSilences(
+      ffmpegPath,
+      inputPath,
+      minSilenceSec,
+      thresholdDb,
+      timeoutMs,
+    );
+    if (!detect.ok) {
+      return {
+        ...baseResult,
+        processingMs: nowMs() - t0,
+        error: detect.error ?? 'silencedetect failed',
+      };
+    }
+    if (detect.silences.length === 0) {
+      return {
+        ...baseResult,
+        inputDurationMs: detect.inputDurationMs,
+        outputDurationMs: detect.inputDurationMs,
+        processingMs: nowMs() - t0,
+      };
+    }
+
+    const inputDurationSec = detect.inputDurationMs / 1000;
+    const { filter, segmentCount } = buildSilenceRemovalFilter(detect.silences, inputDurationSec);
+
+    // Guard: at least one non-trivial segment must survive. If every
+    // segment was too short (<50ms), silences dominate and the output
+    // would be empty — bail.
+    if (segmentCount === 0) {
+      return {
+        ...baseResult,
+        inputDurationMs: detect.inputDurationMs,
+        outputDurationMs: detect.inputDurationMs,
+        processingMs: nowMs() - t0,
+        error: 'all segments too short after silence removal',
+        detections: detect.silences,
+      };
+    }
+
+    // Pass 2: apply the trim+concat filter
+    const spawnResult = await applySilenceRemovalFilter(
+      ffmpegPath,
+      inputPath,
+      outputPath,
+      filter,
+      timeoutMs,
+    );
+    if (!spawnResult.ok) {
+      return {
+        ...baseResult,
+        inputDurationMs: detect.inputDurationMs,
+        outputDurationMs: detect.inputDurationMs,
+        processingMs: nowMs() - t0,
+        error: spawnResult.error ?? 'silence-removal filter failed',
+        detections: detect.silences,
+      };
+    }
+
+    const output = await readFile(outputPath);
+    const silencesRemovedMs = Math.round(
+      detect.silences.reduce((acc, s) => acc + s.durationSec * 1000, 0),
+    );
+    return {
+      buffer: output,
+      wasProcessed: true,
+      silencesRemovedMs,
+      numCuts: detect.silences.length,
+      inputDurationMs: detect.inputDurationMs,
+      outputDurationMs: detect.inputDurationMs - silencesRemovedMs,
+      processingMs: nowMs() - t0,
+      detections: detect.silences,
+    };
+  } catch (err) {
+    return {
+      ...baseResult,
+      processingMs: nowMs() - t0,
+      error: `removeSilencesFromMp4 threw: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  } finally {
+    if (workDir) {
+      await rm(workDir, { recursive: true, force: true }).catch(() => {
+        // Ignore cleanup failures.
+      });
+    }
+  }
+}
