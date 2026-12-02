@@ -345,13 +345,15 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
             input: {
               prompt: buildVoiceReferencePrompt(entry.persona),
             },
-            // vidlab-audio-1 quotes at the model's MAX possible length
-            // (300s = $1.50 ceiling) per docs: "A model that picks its
-            // own length is quoted at the most it can make. That figure
-            // is held, not charged: you pay only for the seconds it made."
-            // Our sample text is ~10 seconds so actual billing is ~$0.05.
-            // Need max_cost_usd ≥ the quoted ceiling to pass pre-flight.
-            maxCostUsd: 1.5,
+            // vidlab-audio-1 quotes at the model's MAX possible output
+            // length (varies with prompt — longer prompts bump the
+            // quote). Per docs: "quoted at the most it can make. That
+            // figure is HELD, not charged: you pay only for the seconds
+            // it made." 31.0.25 set $1.50 which held then; 31.0.28's
+            // longer prompt bumped the quote to $1.80. Set $5 as a
+            // comfortable ceiling — actual billing for our ~15s voice
+            // reference stays at ~$0.07 regardless of the ceiling.
+            maxCostUsd: 5.0,
             generationJobId: jobId,
           });
           return safeInngestStepReturn({ generationId: generation.id });
