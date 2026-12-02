@@ -327,26 +327,34 @@ function buildGoogleDirectivePrompt(
 }
 
 function buildVoiceReferencePrompt(persona: Polish28VariationEntry['persona']): string {
+  // Target: ~30 seconds of flat-delivery sample at ~150wpm = ~75 words.
+  // Longer reference = Creator UGC has more pacing data to clone from,
+  // which should hold the chill deadpan vibe through the full ad better
+  // than the previous 10-second sample did.
   return (
     `A ${persona.age_range} ${persona.ethnicity} ${persona.gender} with a chill, low-key, deadpan voice — like a tired friend casually telling you about their day on a voice memo. The energy is relaxed and matter-of-fact, not excited or performative. ` +
     `Delivery is natural conversational pace: sentences flow continuously into each other with only brief comma-length beats between them, never long dramatic stops. The voice has normal human warmth and intonation, just not theatrical. Not a commercial read, not a TED Talk — a friend on the couch telling a story.\n\n` +
-    `No dramatic sighs, no gasps, no exaggerated breathing, no stretched vowels for emphasis, no awkward hesitations. Just talk through the whole thing casually and continuously:\n\n` +
-    `"Okay so I'm gonna tell you something real quick because this honestly changed my whole routine. I've been using it for like three weeks now and everyone keeps asking me what I'm doing different. I'm just like yeah it's this one thing I started and it's been working so I'm sticking with it."`
+    `No dramatic sighs, no gasps, no exaggerated breathing, no stretched vowels for emphasis, no awkward hesitations. Just talk through the whole thing casually and continuously at a steady pace, letting each sentence flow into the next:\n\n` +
+    `"Okay so I'm gonna tell you something real quick because this honestly changed my whole routine. I've been using it for like three weeks now and everyone keeps asking me what I'm doing different. I'm just like yeah it's this one thing I started and it's been working really well so I'm sticking with it. The crazy part is I wasn't even expecting much when I first tried it. I just wanted to see if it was actually gonna do anything for me. And now I'm the one telling my friends about it which is pretty funny when I think about it."`
   );
 }
 
 function personaToImagePrompt(persona: Polish28VariationEntry['persona']): string {
   // Translate our persona spec into the kind of plain-English scene
-  // ugc-image-1 expects. The model turns short descriptions into
-  // detailed phone-photo plans internally, so we just set the
-  // identity anchors (age, gender, ethnicity, look) and the
-  // generic UGC framing. Keep it conservative so persona lock
-  // holds across the chained-clip Creator UGC pass.
+  // ugc-image-1 expects. 31.0.33: switched from "natural expression"
+  // (which ugc-image-1 interprets as "slight warm smile") to an
+  // explicitly NEUTRAL face. Theory: the start-frame image seeds the
+  // Creator UGC generator's emotional tone. A smiling start frame
+  // nudges the delivery toward animated / dramatic. A neutral face
+  // nudges it toward chill / casual, matching the voice reference's
+  // deadpan pacing.
   return (
     `A ${persona.age_range} ${persona.ethnicity} ${persona.gender}, ` +
-    `${persona.look}, talking to the camera in a well-lit room, ` +
-    `shot on a phone, selfie framing, natural expression, ` +
-    `vertical 9:16 aspect, bright but not overexposed.`
+    `${persona.look}, holding their phone at arm's length and about to speak into the camera, ` +
+    `shot on a phone, selfie framing, ` +
+    `NEUTRAL relaxed expression — mouth slightly closed, no smile, no frown, ` +
+    `just a calm resting face like someone about to leave a casual voice memo, ` +
+    `vertical 9:16 aspect, bright but not overexposed, amateur phone-camera look.`
   );
 }
 
