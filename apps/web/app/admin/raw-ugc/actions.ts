@@ -69,50 +69,7 @@ async function readBalanceUsd(apiKey: string): Promise<number | null> {
   }
 }
 
-/**
- * Which backend to render the ad with. Admin picks per submit so we can
- * A/B-test delivery quality across models. See worker for per-model
- * implementation. "Creator UGC" is the current default — one seamless
- * clip via VidLab's internal chaining. Google models render direct (may
- * reintroduce visible cuts for multi-clip but might give cleaner
- * delivery with no sighs).
- */
-export type UgcModelChoice =
-  | 'creator-ugc'
-  | 'veo-3.1-fast'
-  | 'gemini-omni-1.1-flash'
-  | 'gemini-omni-1.2-flash';
-
-export const UGC_MODEL_OPTIONS: Array<{
-  value: UgcModelChoice;
-  label: string;
-  description: string;
-}> = [
-  {
-    value: 'creator-ugc',
-    label: 'VidLab Creator UGC (current default)',
-    description:
-      'Seamless, no obvious cuts. ~$1.50 per 60s. Default dramatic voice can leak through despite prompts.',
-  },
-  {
-    value: 'gemini-omni-1.2-flash',
-    label: 'Gemini Omni 1.2 Flash (cheapest)',
-    description:
-      '~$1.14 per 60s. Newest Google model, 15s clips → fewest concat seams. Chunked + ffmpeg concat. 360p, native audio from prompt.',
-  },
-  {
-    value: 'gemini-omni-1.1-flash',
-    label: 'Gemini Omni 1.1 Flash (polish30 model, retrying)',
-    description:
-      '~$2.58 per 60s. Previously used via useapi.net with errors; retrying via VidLab. 10s clips, 360p.',
-  },
-  {
-    value: 'veo-3.1-fast',
-    label: 'Veo 3.1 Fast (highest quality, most expensive)',
-    description:
-      '~$6.00 per 60s @ 720p+audio. Google flagship. 8s clips → most concat seams but best per-clip quality.',
-  },
-];
+import type { UgcModelChoice } from './model-options';
 
 export interface SubmitRawUgcInput {
   gender: 'male' | 'female';

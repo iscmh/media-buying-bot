@@ -7,12 +7,11 @@ import { cn } from '@/lib/utils';
 import {
   checkRawUgcStatusAction,
   submitRawUgcAction,
-  UGC_MODEL_OPTIONS,
   type CheckRawUgcResult,
   type SubmitRawUgcInput,
   type SubmitRawUgcResult,
-  type UgcModelChoice,
 } from './actions';
+import { UGC_MODEL_OPTIONS, type UgcModelChoice } from './model-options';
 
 /**
  * Polish-30.0.15 Commit 187: admin-only raw UGC generator client UI.
