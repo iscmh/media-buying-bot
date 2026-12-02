@@ -2,7 +2,7 @@
 
 import { inngest } from '@mbb/jobs';
 import { getDb, schema } from '@mbb/db';
-import { eq } from 'drizzle-orm';
+import { desc, eq } from 'drizzle-orm';
 import { requireAdmin } from '@/lib/admin-gate';
 
 /**
@@ -288,4 +288,85 @@ export async function checkRawUgcStatusAction(jobId: string): Promise<CheckRawUg
   }
   // Still running: queued or variant in-flight.
   return { ok: true, status: 'processing' };
+}
+
+export interface RawUgcHistoryItem {
+  jobId: string;
+  requestedAt: string;
+  status: 'queued' | 'processing' | 'completed' | 'failed' | 'cancelled';
+  variantStatus: 'processing' | 'completed' | 'failed';
+  modelChoice: UgcModelChoice | null;
+  persona: {
+    gender?: string;
+    age_range?: string;
+    ethnicity?: string;
+    look?: string;
+  } | null;
+  scriptPreview: string;
+  videoUrl: string | null;
+  errorMessage: string | null;
+  startFrameUrl: string | null;
+  costUsdEstimated: number | null;
+}
+
+/**
+ * Admin raw-ugc history: all jobs submitted from this surface, newest
+ * first. Scoped by `metadata.admin_raw_ugc = 'true'` so we don't mix
+ * with SaaS polish32 variations. Jobs are GLOBAL across admins — any
+ * admin sees every admin's submissions.
+ */
+export async function listRawUgcHistoryAction(): Promise<RawUgcHistoryItem[]> {
+  await requireAdmin();
+
+  const db = getDb();
+  // Can't do a column-level jsonb filter via drizzle's `where` cleanly,
+  // so pull recent jobs and filter in JS. 200 rows is plenty for this
+  // admin surface; if history ever grows we can add a dedicated index.
+  const rows = await db.query.generationJobs.findMany({
+    orderBy: desc(schema.generationJobs.requestedAt),
+    limit: 200,
+    columns: {
+      id: true,
+      status: true,
+      requestedAt: true,
+      metadata: true,
+      errorMessage: true,
+    },
+  });
+
+  const history: RawUgcHistoryItem[] = [];
+  for (const row of rows) {
+    const meta = (row.metadata ?? {}) as Record<string, unknown>;
+    if (meta['admin_raw_ugc'] !== true) continue;
+
+    const persona = meta['polish32_persona_input'] as RawUgcHistoryItem['persona'];
+    const script = (meta['polish32_script_input'] as string | undefined) ?? '';
+    const variantStatusRaw = meta['polish32_var_0_status'] as string | undefined;
+    const variantStatus: RawUgcHistoryItem['variantStatus'] =
+      variantStatusRaw === 'completed' || variantStatusRaw === 'failed'
+        ? variantStatusRaw
+        : 'processing';
+    const videoUrl = (meta['polish32_var_0_video_url'] as string | undefined) ?? null;
+    const startFrameUrl = (meta['polish32_var_0_start_frame_url'] as string | undefined) ?? null;
+    const modelChoice = (meta['model_choice'] as UgcModelChoice | undefined) ?? null;
+    const variantError = (meta['polish32_var_0_error'] as string | undefined) ?? null;
+    const costUsdEstimated =
+      (meta['polish32_var_0_cost_usd_estimated'] as number | undefined) ?? null;
+
+    history.push({
+      jobId: row.id,
+      requestedAt: row.requestedAt.toISOString(),
+      status: row.status,
+      variantStatus,
+      modelChoice,
+      persona: persona ?? null,
+      scriptPreview: script.length > 160 ? script.slice(0, 160) + '…' : script,
+      videoUrl,
+      errorMessage: variantError ?? row.errorMessage ?? null,
+      startFrameUrl,
+      costUsdEstimated,
+    });
+  }
+
+  return history;
 }
