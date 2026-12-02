@@ -22,7 +22,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // covered by the existing 28.\d+.\d+ arm above.
   });
 
-  it('is currently 31.0.30 (Polish-31 PIVOT 3 bump Creator UGC poll ceiling 20min → 40min + surface run id on timeout)', () => {
+  it('is currently 31.0.31 (Polish-31 PIVOT 3 model picker — Creator UGC + Veo 3.1 Fast + Gemini Omni 1.2 + Omni 1.1)', () => {
     // The value MUST match packages/shared/src/polish-version.ts.
     // Bumping the constant without updating this pin fails CI —
     // that's the point: a version bump is a deliberate act, not
@@ -32,7 +32,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // 4-key BYOK wall (HeyGen + Nano Banana + Seedance + Google
     // Flow). Older pipelines stay on disk for rollback until PIVOT
     // 4 flips the generate-form default + hides their cards.
-    expect(POLISH_VERSION).toBe('31.0.30');
+    expect(POLISH_VERSION).toBe('31.0.31');
   });
 
   it('POLISH_RELEASE_NAME is a non-empty human-readable slug', () => {

@@ -34,6 +34,7 @@
  *
  * Why env-var VIDLAB_API_KEY: single-key SaaS, no BYOK.
  */
+import { Buffer } from 'node:buffer';
 import {
   submitVidlabGeneration,
   pollVidlabGeneration,
@@ -45,7 +46,8 @@ import {
   type VidlabGeneration,
   type VidlabSystemRun,
 } from '@mbb/ai-providers';
-import { uploadGeneratedVideoFromUrl } from '../lib/storage';
+import { trimAndConcatVideos } from '../lib/video-compress';
+import { uploadGeneratedVideoFromBuffer, uploadGeneratedVideoFromUrl } from '../lib/storage';
 import { getDb, schema } from '@mbb/db';
 import { eq } from 'drizzle-orm';
 import { POLISH_VERSION } from '@mbb/shared';
@@ -80,12 +82,22 @@ const CLIP_POLL_WAIT_SECONDS = 60;
 const SYSTEM_RUN_POLL_MAX_ATTEMPTS = 120;
 const SYSTEM_RUN_POLL_INTERVAL_SECONDS = 20;
 
+/** Admin raw-ugc + SaaS bulk flows both target this worker. The admin
+ * UI sends a modelChoice; SaaS variants default to 'creator-ugc'. */
+export type UgcModelChoice =
+  | 'creator-ugc'
+  | 'veo-3.1-fast'
+  | 'veo-3.1-lite'
+  | 'gemini-omni-1.1-flash'
+  | 'gemini-omni-1.2-flash';
+
 export interface Polish32VidlabVariantEventPayload {
   jobId: string;
   userId: string;
   variantIndex: number;
   entry: Polish28VariationEntry;
   aspectRatio?: '9:16' | '16:9' | '1:1' | '4:5';
+  modelChoice?: UgcModelChoice;
 }
 
 async function patchMetadata(jobId: string, patch: Record<string, unknown>): Promise<void> {
@@ -185,6 +197,135 @@ function pickSystemRunOutputUrl(run: VidlabSystemRun): string | null {
   return first ?? null;
 }
 
+// ─────────────────────────────────────────────────────────────────────────
+// Google model config (Veo 3.1 Fast, Gemini Omni 1.2 Flash, Omni 1.1 Flash)
+// ─────────────────────────────────────────────────────────────────────────
+
+/** Per-Google-model render config. All go through /v1/generations with
+ * image-to-video mode (startFrame locks the persona). The models embed
+ * audio synthesized from the prompt's dialogue — no voice reference,
+ * no separate script field. We chunk the script by estimated speech
+ * duration and submit one clip per chunk. */
+interface GoogleModelConfig {
+  modelId: string;
+  /** Max seconds per clip (model's hard cap). */
+  clipSec: number;
+  /** Lowest-price resolution the model supports. */
+  resolution: string;
+  /** $/sec at the picked resolution (used to size max_cost_usd). */
+  pricePerSec: number;
+}
+
+const GOOGLE_MODEL_CONFIG: Record<string, GoogleModelConfig> = {
+  'veo-3.1-fast': { modelId: 'veo-3.1-fast', clipSec: 8, resolution: '720p', pricePerSec: 0.1 },
+  'gemini-omni-1.2-flash': {
+    modelId: 'gemini-omni-1.2-flash',
+    clipSec: 15,
+    resolution: '360p',
+    pricePerSec: 0.019,
+  },
+  'gemini-omni-1.1-flash': {
+    modelId: 'gemini-omni-1.1-flash',
+    clipSec: 10,
+    resolution: '360p',
+    pricePerSec: 0.043,
+  },
+};
+
+/** Conservative speaking rate — 150 wpm = 2.5 words/sec. Google models
+ * decide pacing internally based on how much time they have to say a
+ * given string, so we aim to UNDER-fill each clip by ~15% (words-per-
+ * clip = 2.1 × clipSec), giving the model room to pace naturally
+ * without rushing. Over-filled → cut off words; under-filled → dramatic
+ * padding. 2.1 wps per second split between content + mouth-rest. */
+const GOOGLE_WORDS_PER_SECOND = 2.1;
+
+/** Split a script into chunks that fit `maxSeconds` of speech each. */
+function chunkScriptForGoogleModel(script: string, maxSeconds: number): string[] {
+  const maxWordsPerChunk = Math.floor(maxSeconds * GOOGLE_WORDS_PER_SECOND);
+  const trimmed = script.trim();
+  if (!trimmed) return [];
+
+  // Sentence-aware chunking: pack whole sentences up to maxWordsPerChunk.
+  // Falls back to word-slicing when a single sentence overflows.
+  const sentenceMatches = trimmed.match(/[^.!?]+[.!?]+/g);
+  const sentences =
+    sentenceMatches && sentenceMatches.length > 0
+      ? sentenceMatches.map((s) => s.trim()).filter(Boolean)
+      : [trimmed];
+
+  const chunks: string[] = [];
+  let current: string[] = [];
+  let currentWords = 0;
+  const wc = (s: string) => s.split(/\s+/).filter(Boolean).length;
+
+  for (const sentence of sentences) {
+    const sw = wc(sentence);
+    if (sw > maxWordsPerChunk) {
+      if (current.length > 0) {
+        chunks.push(current.join(' '));
+        current = [];
+        currentWords = 0;
+      }
+      const words = sentence.split(/\s+/).filter(Boolean);
+      for (let i = 0; i < words.length; i += maxWordsPerChunk) {
+        chunks.push(words.slice(i, i + maxWordsPerChunk).join(' '));
+      }
+      continue;
+    }
+    if (currentWords + sw > maxWordsPerChunk && current.length > 0) {
+      chunks.push(current.join(' '));
+      current = [];
+      currentWords = 0;
+    }
+    current.push(sentence);
+    currentWords += sw;
+  }
+  if (current.length > 0) chunks.push(current.join(' '));
+
+  // Cap at 20 clips — same safety ceiling Creator UGC had.
+  while (chunks.length > 20) {
+    const last = chunks.pop()!;
+    chunks[chunks.length - 1] = chunks[chunks.length - 1] + ' ' + last;
+  }
+  return chunks;
+}
+
+/** Build the prompt for a Google model clip. The script goes INSIDE
+ * the prompt as spoken dialogue — Google models don't have a separate
+ * text/script field. Keep the delivery directive at the top where
+ * model attention is strongest.
+ *
+ * Reference image (startFrame) is passed in input.images and locks the
+ * persona — the model lip-syncs the character from the image to the
+ * dialogue in this prompt. */
+function buildGoogleDirectivePrompt(
+  persona: Polish28VariationEntry['persona'],
+  chunkText: string,
+): string {
+  return [
+    `## THE VIBE`,
+    ``,
+    `A LOW-KEY, deadpan phone selfie video. Chill, slightly tired. A real person telling their friend about something — not performing, not pitching, not selling. Like someone on their couch at 9pm, phone in hand, casually saying what happened.`,
+    ``,
+    `Delivery: relaxed, conversational, matter-of-fact. Not excited. Not dramatic. Not energetic. Not commercial. Just a chill casual UGC voice.`,
+    ``,
+    `## WHAT TO AVOID`,
+    ``,
+    `No dramatic sighs, no audible exhales for effect, no gasps before lines. No long dramatic pauses — beats between sentences stay short, like a comma not a full stop. No stretched vowels for emphasis ("sooooo"). No excited or breathy delivery. No rising pitch for emphasis. No awkward long silences either — the speaker talks continuously through the dialogue without hesitating or trailing off. Still natural human intonation — just not performative.`,
+    ``,
+    `## THE PERSON`,
+    ``,
+    `The exact person in the reference image: a ${persona.age_range} ${persona.ethnicity} ${persona.gender}, ${persona.look}. Static locked-off selfie-camera shot of them holding their phone at arm's length. Frame stays fixed on their face. Natural amateur-camera look. No cutaways, no scene changes, no B-roll, no text overlays — just them talking to the camera for the entire clip.`,
+    ``,
+    `## WHAT THEY SAY`,
+    ``,
+    `They say exactly these words, in a chill deadpan voice, continuously without dramatic pauses:`,
+    ``,
+    `"${chunkText}"`,
+  ].join('\n');
+}
+
 function buildVoiceReferencePrompt(persona: Polish28VariationEntry['persona']): string {
   return (
     `A ${persona.age_range} ${persona.ethnicity} ${persona.gender} with a chill, low-key, deadpan voice — like a tired friend casually telling you about their day on a voice memo. The energy is relaxed and matter-of-fact, not excited or performative. ` +
@@ -242,7 +383,19 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
     const data = event.data as Polish32VidlabVariantEventPayload;
     const { jobId, userId, variantIndex, entry } = data;
     const aspectRatio = data.aspectRatio ?? '9:16';
+    const modelChoice: UgcModelChoice = data.modelChoice ?? 'creator-ugc';
     const stepSuffix = `v${variantIndex}`;
+
+    const isGoogleModel =
+      modelChoice === 'veo-3.1-fast' ||
+      modelChoice === 'gemini-omni-1.1-flash' ||
+      modelChoice === 'gemini-omni-1.2-flash';
+    if (modelChoice !== 'creator-ugc' && !isGoogleModel) {
+      throw new Error(
+        `variant ${variantIndex} unknown modelChoice: ${JSON.stringify(modelChoice)}. ` +
+          `Valid: creator-ugc, veo-3.1-fast, gemini-omni-1.1-flash, gemini-omni-1.2-flash.`,
+      );
+    }
 
     try {
       // ───── Step 1: Generate the persona-locked start frame ─────
@@ -326,245 +479,433 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
       }
 
       // ───── Step 2.6: Voice reference — pre-generate flat-delivery audio ─────
-      // Generate ~10s of flat-delivery audio via vidlab-audio-1. Pass as
-      // `input.audio` to every vidlab-video-flash clip below. Per
-      // input-fields.md: "audio on vidlab-video-flash: the voice
-      // reference for Talking Video. Optional there: if you leave it
-      // out, the model speaks in its own voice." The default voice is
-      // the one with the dramatic beats + sighs. A reference with fast,
-      // flat delivery tells the model "speak like this instead".
-      //
-      // vidlab-audio-1 cost: 10s × $0.005 = $0.05 per variant. The ad's
-      // gross cost goes from $1.50 → $1.55 — negligible for the fix.
-      const voiceReferenceSubmit = await guardedStepRun(
-        step,
-        `submit-voice-ref-${stepSuffix}`,
-        async () => {
-          const apiKey = resolveVidlabApiKey();
-          const { generation } = await submitVidlabGeneration({
-            userId,
-            apiKey,
-            model: VIDLAB_MODELS.AUDIO,
-            input: {
-              prompt: buildVoiceReferencePrompt(entry.persona),
-            },
-            // vidlab-audio-1 quotes at the model's MAX possible output
-            // length (varies with prompt — longer prompts bump the
-            // quote). Per docs: "quoted at the most it can make. That
-            // figure is HELD, not charged: you pay only for the seconds
-            // it made." 31.0.25 set $1.50 which held then; 31.0.28's
-            // longer prompt bumped the quote to $1.80. Set $5 as a
-            // comfortable ceiling — actual billing for our ~15s voice
-            // reference stays at ~$0.07 regardless of the ceiling.
-            maxCostUsd: 5.0,
-            generationJobId: jobId,
-          });
-          return safeInngestStepReturn({ generationId: generation.id });
-        },
-      );
-
+      // SKIPPED for Google models — they don't accept input.audio. They
+      // synthesize audio from the prompt's dialogue instead.
       let voiceReferenceUrl: string | null = null;
-      for (let attempt = 0; attempt < CLIP_POLL_MAX_ATTEMPTS; attempt++) {
-        const pollResult = await guardedStepRun(
+      if (modelChoice === 'creator-ugc') {
+        // Generate ~10s of flat-delivery audio via vidlab-audio-1. Pass as
+        // `input.audio` to every vidlab-video-flash clip below. Per
+        // input-fields.md: "audio on vidlab-video-flash: the voice
+        // reference for Talking Video. Optional there: if you leave it
+        // out, the model speaks in its own voice." The default voice is
+        // the one with the dramatic beats + sighs. A reference with fast,
+        // flat delivery tells the model "speak like this instead".
+        //
+        // vidlab-audio-1 cost: 10s × $0.005 = $0.05 per variant. The ad's
+        // gross cost goes from $1.50 → $1.55 — negligible for the fix.
+        const voiceReferenceSubmit = await guardedStepRun(
           step,
-          `poll-voice-ref-${stepSuffix}-${attempt}`,
+          `submit-voice-ref-${stepSuffix}`,
           async () => {
             const apiKey = resolveVidlabApiKey();
+            const { generation } = await submitVidlabGeneration({
+              userId,
+              apiKey,
+              model: VIDLAB_MODELS.AUDIO,
+              input: {
+                prompt: buildVoiceReferencePrompt(entry.persona),
+              },
+              // vidlab-audio-1 quotes at the model's MAX possible output
+              // length (varies with prompt — longer prompts bump the
+              // quote). Per docs: "quoted at the most it can make. That
+              // figure is HELD, not charged: you pay only for the seconds
+              // it made." 31.0.25 set $1.50 which held then; 31.0.28's
+              // longer prompt bumped the quote to $1.80. Set $5 as a
+              // comfortable ceiling — actual billing for our ~15s voice
+              // reference stays at ~$0.07 regardless of the ceiling.
+              maxCostUsd: 5.0,
+              generationJobId: jobId,
+            });
+            return safeInngestStepReturn({ generationId: generation.id });
+          },
+        );
+
+        for (let attempt = 0; attempt < CLIP_POLL_MAX_ATTEMPTS; attempt++) {
+          const pollResult = await guardedStepRun(
+            step,
+            `poll-voice-ref-${stepSuffix}-${attempt}`,
+            async () => {
+              const apiKey = resolveVidlabApiKey();
+              try {
+                const gen = await pollVidlabGeneration({
+                  userId,
+                  apiKey,
+                  generationId: voiceReferenceSubmit.generationId,
+                  waitSeconds: CLIP_POLL_WAIT_SECONDS,
+                  generationJobId: jobId,
+                });
+                return safeInngestStepReturn({
+                  status: gen.status,
+                  url: gen.outputs?.[0]?.url ?? null,
+                  errorMessage: gen.error?.message ?? null,
+                  errorCode: gen.error?.code ?? null,
+                });
+              } catch (err) {
+                const message = err instanceof VidlabClientError ? err.message : String(err);
+                throw new Error(`poll-voice-ref: ${message}`);
+              }
+            },
+          );
+          if (pollResult.status === 'failed') {
+            // Not fatal — the video clips can still generate with the
+            // model's default voice. Log and continue without a reference.
+            console.warn(
+              `[polish32-vidlab-variant] v${variantIndex} voice-ref failed, ` +
+                `falling back to default voice: ${pollResult.errorMessage ?? pollResult.errorCode}`,
+            );
+            break;
+          }
+          if (pollResult.status === 'succeeded') {
+            voiceReferenceUrl = pollResult.url;
+            console.log(
+              `[polish32-vidlab-variant] v${variantIndex} voice-ref ready: ${voiceReferenceUrl}`,
+            );
+            break;
+          }
+        }
+      } // end if (modelChoice === 'creator-ugc')
+
+      // ═════════════════════════════════════════════════════════════════
+      // Steps 3-5 differ by model. Both branches produce an `uploaded`
+      // struct with { path, publicUrl, sizeBytes } that Steps 6-8 consume.
+      // ═════════════════════════════════════════════════════════════════
+      let uploaded: { path: string; publicUrl: string; sizeBytes: number };
+      let googleClipCount = 0;
+      let systemRunId: string | null = null;
+
+      if (modelChoice === 'creator-ugc') {
+        // ───── Step 3: Submit Creator UGC system run ─────
+        // Pivoted BACK to Creator UGC in 31.0.26 after user feedback: "too
+        // many obvious cuts" with the direct-chain + ffmpeg concat (31.0.12).
+        // VidLab owner confirmed: "you can just prompt it, we add emotion
+        // on purpose bc most AI vids lack it." So the sighs are a *feature*
+        // of the default voice, suppressible through actual directed
+        // prompting.
+        //
+        // Creator UGC advantages over direct chain:
+        //   - ONE seamless output; no visible concat cuts
+        //   - VidLab handles clip chaining internally
+        //   - `prompt` field carries scene/delivery direction (NOT mutually
+        //     exclusive with `inputs.script` the way `prompt` and `text` are
+        //     on direct vidlab-video-flash)
+        //   - `inputs.brief` is a second reinforcement channel
+        //   - `inputs.audio` accepts our vidlab-audio-1 voice reference
+        //   - media:'fast' pins to vidlab-video-flash internally ($0.02/sec)
+        //
+        // Risks:
+        //   - System runs have NO API-side cost cap (SKILL.md line 163).
+        //     Mitigation: the admin raw-ugc action does a balance pre-check
+        //     ($2 min). We rely on media:'fast' + the prompt controlling
+        //     spoken length to keep cost at ~$1.20-$2 for a 30-90s ad.
+        //   - needs_approval on quote checkpoint. Mitigation: pipeline mode
+        //     skips most but if we hit one, fail hard and surface the
+        //     https://vidlab.ai/runs/{id} link (Polish-31.0.5 playbook —
+        //     NEVER auto-approve, that's how we burned $8.27).
+        const systemRun = await guardedStepRun(
+          step,
+          `submit-creator-ugc-${stepSuffix}`,
+          async () => {
+            const apiKey = resolveVidlabApiKey();
+            const promptText = buildCreatorUgcPrompt(entry.persona);
+            const briefText = buildCreatorUgcBrief();
+            const run = await submitVidlabSystemRun({
+              userId,
+              apiKey,
+              system: VIDLAB_SYSTEMS.CREATOR_UGC,
+              prompt: promptText,
+              mode: 'pipeline',
+              // media: 'fast' pins to vidlab-video-flash ($0.02/sec) —
+              // without it, Creator UGC defaults to balanced/quality and
+              // routes to Veo 3.1 or VidLab 2 at $0.20-0.22/sec. That's
+              // how the first run burned $18.21.
+              media: 'fast',
+              checkpoints: 'none',
+              inputs: {
+                script: entry.script,
+                images: [startFrameUrl],
+                aspect_ratio: aspectRatio,
+                brief: briefText,
+                // vidlab-audio-1 voice reference — per input-fields.md,
+                // the `audio` input on Creator UGC runs is the voice
+                // reference the TTS clones (character + pacing). Omit if
+                // voice-ref generation failed.
+                ...(voiceReferenceUrl ? { audio: voiceReferenceUrl } : {}),
+              },
+            });
+            return safeInngestStepReturn({ runId: run.id });
+          },
+        );
+        systemRunId = systemRun.runId;
+        console.log(
+          `[polish32-vidlab-variant] v${variantIndex} Creator UGC run id=${systemRun.runId}`,
+        );
+
+        // ───── Step 4: Poll Creator UGC run until terminal ─────
+        // No wait=60 on /v1/system-runs — plain polls every 20s. 20min
+        // ceiling covers up to a 3-minute ad comfortably.
+        let finalVideoUrl: string | null = null;
+        for (let attempt = 0; attempt < SYSTEM_RUN_POLL_MAX_ATTEMPTS; attempt++) {
+          const pollResult = await guardedStepRun(
+            step,
+            `poll-creator-ugc-${stepSuffix}-${attempt}`,
+            async () => {
+              const apiKey = resolveVidlabApiKey();
+              try {
+                const run = await readVidlabSystemRun({
+                  userId,
+                  apiKey,
+                  runId: systemRun.runId,
+                });
+                return safeInngestStepReturn({
+                  status: run.status,
+                  errorCode: run.error?.code ?? null,
+                  errorMessage: run.error?.message ?? null,
+                  videoUrl: pickSystemRunOutputUrl(run),
+                  madeCount: run.made?.length ?? 0,
+                });
+              } catch (err) {
+                const message = err instanceof VidlabClientError ? err.message : String(err);
+                throw new Error(`poll-creator-ugc: ${message}`);
+              }
+            },
+          );
+
+          if (pollResult.status === 'failed' || pollResult.status === 'cancelled') {
+            throw new Error(
+              `variant ${variantIndex} Creator UGC ${pollResult.status}: ` +
+                `${pollResult.errorMessage ?? pollResult.errorCode ?? 'unknown'}`,
+            );
+          }
+          // insufficient_credit — surface actionable message, no auto-approve
+          if (pollResult.status === 'needs_input' && pollResult.errorCode) {
+            throw new Error(
+              `variant ${variantIndex} Creator UGC paused on ${pollResult.errorCode}: ` +
+                `${pollResult.errorMessage ?? 'unknown'}.` +
+                (pollResult.errorCode === 'insufficient_credit'
+                  ? ' Add credit at https://vidlab.ai/credits.'
+                  : ''),
+            );
+          }
+          if (pollResult.status === 'needs_approval') {
+            // DO NOT AUTO-APPROVE (Polish-31.0.5 revert — auto-approve
+            // burned $8.27). Surface the VidLab UI link so the operator
+            // approves the quote manually.
+            throw new Error(
+              `variant ${variantIndex} Creator UGC paused at a quote checkpoint ` +
+                `(run ${systemRun.runId}). Open https://vidlab.ai/runs/${systemRun.runId} ` +
+                `to review and approve manually. Auto-approve stays disabled.`,
+            );
+          }
+          if (pollResult.status === 'succeeded') {
+            if (!pollResult.videoUrl) {
+              throw new Error(`variant ${variantIndex} Creator UGC succeeded but no video URL`);
+            }
+            finalVideoUrl = pollResult.videoUrl;
+            break;
+          }
+          // queued | running — wait and retry
+          await step.sleep(
+            `poll-wait-creator-ugc-${stepSuffix}-${attempt}`,
+            `${SYSTEM_RUN_POLL_INTERVAL_SECONDS}s`,
+          );
+        }
+        if (!finalVideoUrl) {
+          throw new Error(
+            `variant ${variantIndex} Creator UGC still running after ` +
+              `${SYSTEM_RUN_POLL_MAX_ATTEMPTS} × ${SYSTEM_RUN_POLL_INTERVAL_SECONDS}s ` +
+              `(${Math.round((SYSTEM_RUN_POLL_MAX_ATTEMPTS * SYSTEM_RUN_POLL_INTERVAL_SECONDS) / 60)} min). ` +
+              `Run may have completed on VidLab's side after our poll loop ended — ` +
+              `check https://vidlab.ai/runs/${systemRun.runId} directly.`,
+          );
+        }
+
+        // ───── Step 5 (creator-ugc): Download + upload to Supabase ─────
+        // Creator UGC returns ONE finished mp4 at a 6h-TTL signed URL. Mirror
+        // to our own storage so the creative's fileUrl survives past 6h.
+        uploaded = await guardedStepRun(step, `upload-final-${stepSuffix}`, async () => {
+          const r = await uploadGeneratedVideoFromUrl({
+            userId,
+            jobId,
+            remoteUrl: finalVideoUrl!,
+            filename: `polish32-var${variantIndex}-creator-ugc`,
+            compress: true,
+          });
+          return safeInngestStepReturn({
+            path: r.path,
+            publicUrl: r.publicUrl,
+            sizeBytes: r.sizeBytes,
+          });
+        });
+      } else {
+        // ═════════════════════════════════════════════════════════════════
+        // Google-model branch (Veo 3.1 Fast / Gemini Omni 1.2 / Omni 1.1)
+        // ═════════════════════════════════════════════════════════════════
+        //
+        // These three models share the same shape: POST /v1/generations
+        // in image-to-video mode, with the script embedded inside
+        // input.prompt as dialogue. Each has a max clip duration — we
+        // chunk the script, submit N clips in parallel (one per chunk),
+        // poll each, download all mp4 buffers, trim+concat with ffmpeg,
+        // upload composite to Supabase.
+        //
+        // Google models embed audio into the clip they generate (no
+        // separate voice-reference channel). The DEFAULT dramatic-UGC
+        // voice from VidLab (Creator UGC) is replaced by Google's own
+        // TTS, which may or may not sound better.
+
+        const googleCfg = GOOGLE_MODEL_CONFIG[modelChoice];
+        if (!googleCfg) {
+          throw new Error(`variant ${variantIndex} missing GOOGLE_MODEL_CONFIG for ${modelChoice}`);
+        }
+
+        // Step 3: chunk the script by target seconds per clip
+        const chunks = await guardedStepRun(step, `chunk-google-${stepSuffix}`, async () => {
+          const split = chunkScriptForGoogleModel(entry.script, googleCfg.clipSec);
+          if (split.length === 0) {
+            throw new Error(`variant ${variantIndex} script empty after chunking`);
+          }
+          return safeInngestStepReturn({ chunks: split, count: split.length });
+        });
+        googleClipCount = chunks.count;
+        console.log(
+          `[polish32-vidlab-variant] v${variantIndex} ${modelChoice} chunked into ` +
+            `${chunks.count} × ${googleCfg.clipSec}s clips`,
+        );
+
+        // Step 4: Submit all chunks in parallel.
+        // Per-clip max_cost_usd = duration × price/sec × 1.3 (30% headroom).
+        const perClipMaxCost = googleCfg.clipSec * googleCfg.pricePerSec * 1.3;
+        const clipSubmits: Array<{ chunkIndex: number; generationId: string }> = [];
+        for (let ci = 0; ci < chunks.chunks.length; ci++) {
+          const chunkText = chunks.chunks[ci]!;
+          const sub = await guardedStepRun(step, `submit-google-${stepSuffix}-c${ci}`, async () => {
+            const apiKey = resolveVidlabApiKey();
             try {
-              const gen = await pollVidlabGeneration({
+              const { generation } = await submitVidlabGeneration({
                 userId,
                 apiKey,
-                generationId: voiceReferenceSubmit.generationId,
-                waitSeconds: CLIP_POLL_WAIT_SECONDS,
+                model: googleCfg.modelId,
+                input: {
+                  prompt: buildGoogleDirectivePrompt(entry.persona, chunkText),
+                  resolution: googleCfg.resolution,
+                  aspect_ratio: aspectRatio,
+                  duration: googleCfg.clipSec,
+                  images: [startFrameUrl],
+                },
+                maxCostUsd: perClipMaxCost,
                 generationJobId: jobId,
               });
               return safeInngestStepReturn({
-                status: gen.status,
-                url: gen.outputs?.[0]?.url ?? null,
-                errorMessage: gen.error?.message ?? null,
-                errorCode: gen.error?.code ?? null,
+                chunkIndex: ci,
+                generationId: generation.id,
               });
             } catch (err) {
               const message = err instanceof VidlabClientError ? err.message : String(err);
-              throw new Error(`poll-voice-ref: ${message}`);
+              throw new Error(`submit-google c${ci}: ${message}`);
             }
-          },
-        );
-        if (pollResult.status === 'failed') {
-          // Not fatal — the video clips can still generate with the
-          // model's default voice. Log and continue without a reference.
-          console.warn(
-            `[polish32-vidlab-variant] v${variantIndex} voice-ref failed, ` +
-              `falling back to default voice: ${pollResult.errorMessage ?? pollResult.errorCode}`,
-          );
-          break;
+          });
+          clipSubmits.push(sub);
         }
-        if (pollResult.status === 'succeeded') {
-          voiceReferenceUrl = pollResult.url;
-          console.log(
-            `[polish32-vidlab-variant] v${variantIndex} voice-ref ready: ${voiceReferenceUrl}`,
-          );
-          break;
-        }
-      }
 
-      // ───── Step 3: Submit Creator UGC system run ─────
-      // Pivoted BACK to Creator UGC in 31.0.26 after user feedback: "too
-      // many obvious cuts" with the direct-chain + ffmpeg concat (31.0.12).
-      // VidLab owner confirmed: "you can just prompt it, we add emotion
-      // on purpose bc most AI vids lack it." So the sighs are a *feature*
-      // of the default voice, suppressible through actual directed
-      // prompting.
-      //
-      // Creator UGC advantages over direct chain:
-      //   - ONE seamless output; no visible concat cuts
-      //   - VidLab handles clip chaining internally
-      //   - `prompt` field carries scene/delivery direction (NOT mutually
-      //     exclusive with `inputs.script` the way `prompt` and `text` are
-      //     on direct vidlab-video-flash)
-      //   - `inputs.brief` is a second reinforcement channel
-      //   - `inputs.audio` accepts our vidlab-audio-1 voice reference
-      //   - media:'fast' pins to vidlab-video-flash internally ($0.02/sec)
-      //
-      // Risks:
-      //   - System runs have NO API-side cost cap (SKILL.md line 163).
-      //     Mitigation: the admin raw-ugc action does a balance pre-check
-      //     ($2 min). We rely on media:'fast' + the prompt controlling
-      //     spoken length to keep cost at ~$1.20-$2 for a 30-90s ad.
-      //   - needs_approval on quote checkpoint. Mitigation: pipeline mode
-      //     skips most but if we hit one, fail hard and surface the
-      //     https://vidlab.ai/runs/{id} link (Polish-31.0.5 playbook —
-      //     NEVER auto-approve, that's how we burned $8.27).
-      const systemRun = await guardedStepRun(step, `submit-creator-ugc-${stepSuffix}`, async () => {
-        const apiKey = resolveVidlabApiKey();
-        const promptText = buildCreatorUgcPrompt(entry.persona);
-        const briefText = buildCreatorUgcBrief();
-        const run = await submitVidlabSystemRun({
-          userId,
-          apiKey,
-          system: VIDLAB_SYSTEMS.CREATOR_UGC,
-          prompt: promptText,
-          mode: 'pipeline',
-          // media: 'fast' pins to vidlab-video-flash ($0.02/sec) —
-          // without it, Creator UGC defaults to balanced/quality and
-          // routes to Veo 3.1 or VidLab 2 at $0.20-0.22/sec. That's
-          // how the first run burned $18.21.
-          media: 'fast',
-          checkpoints: 'none',
-          inputs: {
-            script: entry.script,
-            images: [startFrameUrl],
-            aspect_ratio: aspectRatio,
-            brief: briefText,
-            // vidlab-audio-1 voice reference — per input-fields.md,
-            // the `audio` input on Creator UGC runs is the voice
-            // reference the TTS clones (character + pacing). Omit if
-            // voice-ref generation failed.
-            ...(voiceReferenceUrl ? { audio: voiceReferenceUrl } : {}),
-          },
-        });
-        return safeInngestStepReturn({ runId: run.id });
-      });
-      console.log(
-        `[polish32-vidlab-variant] v${variantIndex} Creator UGC run id=${systemRun.runId}`,
-      );
-
-      // ───── Step 4: Poll Creator UGC run until terminal ─────
-      // No wait=60 on /v1/system-runs — plain polls every 20s. 20min
-      // ceiling covers up to a 3-minute ad comfortably.
-      let finalVideoUrl: string | null = null;
-      for (let attempt = 0; attempt < SYSTEM_RUN_POLL_MAX_ATTEMPTS; attempt++) {
-        const pollResult = await guardedStepRun(
-          step,
-          `poll-creator-ugc-${stepSuffix}-${attempt}`,
-          async () => {
-            const apiKey = resolveVidlabApiKey();
-            try {
-              const run = await readVidlabSystemRun({
-                userId,
-                apiKey,
-                runId: systemRun.runId,
-              });
-              return safeInngestStepReturn({
-                status: run.status,
-                errorCode: run.error?.code ?? null,
-                errorMessage: run.error?.message ?? null,
-                videoUrl: pickSystemRunOutputUrl(run),
-                madeCount: run.made?.length ?? 0,
-              });
-            } catch (err) {
-              const message = err instanceof VidlabClientError ? err.message : String(err);
-              throw new Error(`poll-creator-ugc: ${message}`);
+        // Step 5a: Poll each clip until succeeded.
+        const clipVideoUrls: string[] = new Array(clipSubmits.length);
+        for (const sub of clipSubmits) {
+          let finalUrl: string | null = null;
+          for (let attempt = 0; attempt < CLIP_POLL_MAX_ATTEMPTS; attempt++) {
+            const pollResult = await guardedStepRun(
+              step,
+              `poll-google-${stepSuffix}-c${sub.chunkIndex}-${attempt}`,
+              async () => {
+                const apiKey = resolveVidlabApiKey();
+                try {
+                  const gen = await pollVidlabGeneration({
+                    userId,
+                    apiKey,
+                    generationId: sub.generationId,
+                    waitSeconds: CLIP_POLL_WAIT_SECONDS,
+                    generationJobId: jobId,
+                  });
+                  return safeInngestStepReturn({
+                    status: gen.status,
+                    url: gen.outputs?.[0]?.url ?? null,
+                    errorMessage: gen.error?.message ?? null,
+                    errorCode: gen.error?.code ?? null,
+                  });
+                } catch (err) {
+                  const message = err instanceof VidlabClientError ? err.message : String(err);
+                  throw new Error(`poll-google c${sub.chunkIndex}: ${message}`);
+                }
+              },
+            );
+            if (pollResult.status === 'failed') {
+              throw new Error(
+                `variant ${variantIndex} ${modelChoice} clip ${sub.chunkIndex} failed: ` +
+                  `${pollResult.errorMessage ?? pollResult.errorCode ?? 'unknown'}`,
+              );
             }
-          },
-        );
-
-        if (pollResult.status === 'failed' || pollResult.status === 'cancelled') {
-          throw new Error(
-            `variant ${variantIndex} Creator UGC ${pollResult.status}: ` +
-              `${pollResult.errorMessage ?? pollResult.errorCode ?? 'unknown'}`,
-          );
-        }
-        // insufficient_credit — surface actionable message, no auto-approve
-        if (pollResult.status === 'needs_input' && pollResult.errorCode) {
-          throw new Error(
-            `variant ${variantIndex} Creator UGC paused on ${pollResult.errorCode}: ` +
-              `${pollResult.errorMessage ?? 'unknown'}.` +
-              (pollResult.errorCode === 'insufficient_credit'
-                ? ' Add credit at https://vidlab.ai/credits.'
-                : ''),
-          );
-        }
-        if (pollResult.status === 'needs_approval') {
-          // DO NOT AUTO-APPROVE (Polish-31.0.5 revert — auto-approve
-          // burned $8.27). Surface the VidLab UI link so the operator
-          // approves the quote manually.
-          throw new Error(
-            `variant ${variantIndex} Creator UGC paused at a quote checkpoint ` +
-              `(run ${systemRun.runId}). Open https://vidlab.ai/runs/${systemRun.runId} ` +
-              `to review and approve manually. Auto-approve stays disabled.`,
-          );
-        }
-        if (pollResult.status === 'succeeded') {
-          if (!pollResult.videoUrl) {
-            throw new Error(`variant ${variantIndex} Creator UGC succeeded but no video URL`);
+            if (pollResult.status === 'succeeded') {
+              if (!pollResult.url) {
+                throw new Error(
+                  `variant ${variantIndex} ${modelChoice} clip ${sub.chunkIndex} succeeded but no url`,
+                );
+              }
+              finalUrl = pollResult.url;
+              break;
+            }
           }
-          finalVideoUrl = pollResult.videoUrl;
-          break;
+          if (!finalUrl) {
+            throw new Error(
+              `variant ${variantIndex} ${modelChoice} clip ${sub.chunkIndex} did not finish within ` +
+                `${CLIP_POLL_MAX_ATTEMPTS} × ${CLIP_POLL_WAIT_SECONDS}s`,
+            );
+          }
+          clipVideoUrls[sub.chunkIndex] = finalUrl;
         }
-        // queued | running — wait and retry
-        await step.sleep(
-          `poll-wait-creator-ugc-${stepSuffix}-${attempt}`,
-          `${SYSTEM_RUN_POLL_INTERVAL_SECONDS}s`,
-        );
-      }
-      if (!finalVideoUrl) {
-        throw new Error(
-          `variant ${variantIndex} Creator UGC still running after ` +
-            `${SYSTEM_RUN_POLL_MAX_ATTEMPTS} × ${SYSTEM_RUN_POLL_INTERVAL_SECONDS}s ` +
-            `(${Math.round((SYSTEM_RUN_POLL_MAX_ATTEMPTS * SYSTEM_RUN_POLL_INTERVAL_SECONDS) / 60)} min). ` +
-            `Run may have completed on VidLab's side after our poll loop ended — ` +
-            `check https://vidlab.ai/runs/${systemRun.runId} directly.`,
-        );
-      }
 
-      // ───── Step 5: Download + upload to Supabase ─────
-      // Creator UGC returns ONE finished mp4 at a 6h-TTL signed URL. Mirror
-      // to our own storage so the creative's fileUrl survives past 6h.
-      const uploaded = await guardedStepRun(step, `upload-final-${stepSuffix}`, async () => {
-        const r = await uploadGeneratedVideoFromUrl({
-          userId,
-          jobId,
-          remoteUrl: finalVideoUrl!,
-          filename: `polish32-var${variantIndex}-creator-ugc`,
-          compress: true,
+        // Step 5b: Download all clips + trim+concat + upload. Single step
+        // so multi-MB buffers never cross a step return boundary.
+        uploaded = await guardedStepRun(step, `google-concat-upload-${stepSuffix}`, async () => {
+          const bufs: Array<{
+            buffer: Buffer;
+            trimEnd?: number;
+            inputDurationSeconds?: number;
+          }> = [];
+          for (let i = 0; i < clipVideoUrls.length; i++) {
+            const url = clipVideoUrls[i]!;
+            const res = await fetch(url);
+            if (!res.ok) {
+              throw new Error(`Download google clip ${i} failed: HTTP ${res.status}`);
+            }
+            const buffer = Buffer.from(await res.arrayBuffer());
+            // Trim 0.5s off every clip boundary to hide the audio seam
+            // between chunks (Google models end each clip with a brief
+            // mouth-close beat). Keep the FIRST clip's start and the
+            // LAST clip's end intact so intro / outro feel natural.
+            const isLast = i === clipVideoUrls.length - 1;
+            bufs.push({
+              buffer,
+              ...(isLast ? {} : { trimEnd: 0.5, inputDurationSeconds: googleCfg.clipSec }),
+            });
+          }
+          const concat = await trimAndConcatVideos(bufs);
+          if (!concat.wasConcatenated && bufs.length > 1) {
+            throw new Error(
+              `Local ffmpeg concat failed: ${concat.error ?? 'unknown'} (${bufs.length} clips)`,
+            );
+          }
+          const r = await uploadGeneratedVideoFromBuffer({
+            userId,
+            jobId,
+            buffer: concat.buffer,
+            filename: `polish32-var${variantIndex}-${modelChoice.replace(/\./g, '-')}`,
+          });
+          return safeInngestStepReturn({
+            path: r.path,
+            publicUrl: r.publicUrl,
+            sizeBytes: r.sizeBytes,
+          });
         });
-        return safeInngestStepReturn({
-          path: r.path,
-          publicUrl: r.publicUrl,
-          sizeBytes: r.sizeBytes,
-        });
-      });
+      } // end if/else Creator UGC vs Google
 
       // ───── Step 6: Persist the creative row ─────
       await guardedStepRun(step, `persist-creative-${stepSuffix}`, async () => {
@@ -594,17 +935,24 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
       // speech-length). The speech-length isn't known server-side so
       // we use a conservative placeholder; replace with a real pull
       // from VidLab's accounting if they expose it later.
-      const CREATOR_UGC_ESTIMATE_USD = 1.5;
-      const VOICE_REF_ESTIMATE_USD = voiceReferenceUrl ? 0.05 : 0;
-      const variantCost = startFrameCostUsd + VOICE_REF_ESTIMATE_USD + CREATOR_UGC_ESTIMATE_USD;
+      // Rough per-model cost estimates. Real billing shows in VidLab dashboard.
+      let variantCost: number;
+      if (modelChoice === 'creator-ugc') {
+        variantCost = startFrameCostUsd + (voiceReferenceUrl ? 0.05 : 0) + 1.5;
+      } else {
+        const cfg = GOOGLE_MODEL_CONFIG[modelChoice]!;
+        variantCost = startFrameCostUsd + googleClipCount * cfg.clipSec * cfg.pricePerSec;
+      }
       await guardedStepRun(step, `patch-meta-${stepSuffix}`, async () => {
         await patchMetadata(jobId, {
           [`polish32_var_${variantIndex}_status`]: 'completed',
           [`polish32_var_${variantIndex}_persona`]: entry.persona,
+          [`polish32_var_${variantIndex}_model_choice`]: modelChoice,
           [`polish32_var_${variantIndex}_start_frame_url`]: startFrameUrl,
           [`polish32_var_${variantIndex}_video_url`]: uploaded.publicUrl,
-          [`polish32_var_${variantIndex}_vidlab_system_run_id`]: systemRun.runId,
+          [`polish32_var_${variantIndex}_vidlab_system_run_id`]: systemRunId,
           [`polish32_var_${variantIndex}_voice_ref_url`]: voiceReferenceUrl,
+          [`polish32_var_${variantIndex}_google_clip_count`]: googleClipCount || null,
           [`polish32_var_${variantIndex}_cost_usd_estimated`]: variantCost,
         });
         return safeInngestStepReturn({ ok: true });

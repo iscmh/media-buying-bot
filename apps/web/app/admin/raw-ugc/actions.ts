@@ -69,12 +69,59 @@ async function readBalanceUsd(apiKey: string): Promise<number | null> {
   }
 }
 
+/**
+ * Which backend to render the ad with. Admin picks per submit so we can
+ * A/B-test delivery quality across models. See worker for per-model
+ * implementation. "Creator UGC" is the current default — one seamless
+ * clip via VidLab's internal chaining. Google models render direct (may
+ * reintroduce visible cuts for multi-clip but might give cleaner
+ * delivery with no sighs).
+ */
+export type UgcModelChoice =
+  | 'creator-ugc'
+  | 'veo-3.1-fast'
+  | 'gemini-omni-1.1-flash'
+  | 'gemini-omni-1.2-flash';
+
+export const UGC_MODEL_OPTIONS: Array<{
+  value: UgcModelChoice;
+  label: string;
+  description: string;
+}> = [
+  {
+    value: 'creator-ugc',
+    label: 'VidLab Creator UGC (current default)',
+    description:
+      'Seamless, no obvious cuts. ~$1.50 per 60s. Default dramatic voice can leak through despite prompts.',
+  },
+  {
+    value: 'gemini-omni-1.2-flash',
+    label: 'Gemini Omni 1.2 Flash (cheapest)',
+    description:
+      '~$1.14 per 60s. Newest Google model, 15s clips → fewest concat seams. Chunked + ffmpeg concat. 360p, native audio from prompt.',
+  },
+  {
+    value: 'gemini-omni-1.1-flash',
+    label: 'Gemini Omni 1.1 Flash (polish30 model, retrying)',
+    description:
+      '~$2.58 per 60s. Previously used via useapi.net with errors; retrying via VidLab. 10s clips, 360p.',
+  },
+  {
+    value: 'veo-3.1-fast',
+    label: 'Veo 3.1 Fast (highest quality, most expensive)',
+    description:
+      '~$6.00 per 60s @ 720p+audio. Google flagship. 8s clips → most concat seams but best per-clip quality.',
+  },
+];
+
 export interface SubmitRawUgcInput {
   gender: 'male' | 'female';
   ageRange: string;
   ethnicity: string;
   look: string;
   script: string;
+  /** Model backend picked by the admin. Defaults to 'creator-ugc'. */
+  modelChoice?: UgcModelChoice;
   /** Kept for backwards compat with the form; not used by VidLab. */
   videoName?: string;
 }
@@ -120,6 +167,8 @@ export async function submitRawUgcAction(input: SubmitRawUgcInput): Promise<Subm
     };
   }
 
+  const modelChoice: UgcModelChoice = input.modelChoice ?? 'creator-ugc';
+
   // ───── Insert a generation_jobs row for the Inngest worker to drive ─────
   const db = getDb();
   const insertResult = await db
@@ -129,10 +178,11 @@ export async function submitRawUgcAction(input: SubmitRawUgcInput): Promise<Subm
       variantCount: 1,
       mode: 'live',
       status: 'queued',
-      providerChoice: 'vidlab-video-flash',
+      providerChoice: modelChoice,
       metadata: {
         admin_raw_ugc: true,
         source: 'admin/raw-ugc',
+        model_choice: modelChoice,
         polish32_persona_input: {
           gender: input.gender,
           age_range: input.ageRange,
@@ -189,6 +239,7 @@ export async function submitRawUgcAction(input: SubmitRawUgcInput): Promise<Subm
         variantIndex: 0,
         entry,
         aspectRatio: '9:16',
+        modelChoice,
       },
     });
     eventIds = result.ids ?? [];

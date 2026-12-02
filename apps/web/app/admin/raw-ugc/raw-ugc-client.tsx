@@ -7,9 +7,11 @@ import { cn } from '@/lib/utils';
 import {
   checkRawUgcStatusAction,
   submitRawUgcAction,
+  UGC_MODEL_OPTIONS,
   type CheckRawUgcResult,
   type SubmitRawUgcInput,
   type SubmitRawUgcResult,
+  type UgcModelChoice,
 } from './actions';
 
 /**
@@ -41,6 +43,7 @@ export function RawUgcClient() {
     'Shoulder-length brown hair, light makeup, white t-shirt, soft natural daylight from a window, warm friendly expression, filmed on an iPhone front camera in a plain bedroom.',
   );
   const [script, setScript] = React.useState<string>('');
+  const [modelChoice, setModelChoice] = React.useState<UgcModelChoice>('creator-ugc');
   const [state, setState] = React.useState<JobState>({ kind: 'idle' });
 
   const canSubmit = state.kind === 'idle' || state.kind === 'completed' || state.kind === 'failed';
@@ -54,6 +57,7 @@ export function RawUgcClient() {
       ethnicity,
       look: look.trim(),
       script: script.trim(),
+      modelChoice,
     };
     let submitResult: SubmitRawUgcResult;
     try {
@@ -200,6 +204,39 @@ export function RawUgcClient() {
             wardrobe, lighting, setting. Don't include gender/age/ethnicity words here — those live
             in the dropdowns above.
           </p>
+        </div>
+      </section>
+
+      {/* Model picker */}
+      <section className="border-border bg-bg-surface rounded-md border p-4">
+        <h2 className="text-fg mb-4 text-sm font-semibold">Model</h2>
+        <div className="space-y-2">
+          {UGC_MODEL_OPTIONS.map((opt) => (
+            <label
+              key={opt.value}
+              className={cn(
+                'border-border flex cursor-pointer gap-3 rounded border px-3 py-2 transition',
+                modelChoice === opt.value
+                  ? 'bg-bg ring-accent-foreground/20 ring-2'
+                  : 'bg-bg hover:bg-bg-surface-hover',
+                !canSubmit && 'cursor-not-allowed opacity-60',
+              )}
+            >
+              <input
+                type="radio"
+                name="modelChoice"
+                value={opt.value}
+                checked={modelChoice === opt.value}
+                disabled={!canSubmit}
+                onChange={() => setModelChoice(opt.value)}
+                className="mt-0.5"
+              />
+              <div className="flex-1">
+                <div className="text-fg text-sm font-medium">{opt.label}</div>
+                <div className="text-fg-subtle mt-0.5 text-[11px]">{opt.description}</div>
+              </div>
+            </label>
+          ))}
         </div>
       </section>
 
