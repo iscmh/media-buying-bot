@@ -22,7 +22,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // covered by the existing 28.\d+.\d+ arm above.
   });
 
-  it('is currently 31.0.40 (Polish-31 PIVOT 3 vidlab-video-flash schema-correct submit — drop invalid resolution field, add prompt scene directive, 22-word chunks for fixed 10s clips at $0.02/sec = $0.20/clip)', () => {
+  it('is currently 31.0.41 (Polish-31 PIVOT 3 vidlab-video-flash prompt/text exclusive — drop prompt, send text only for Talking Video mode, $0.50 ceiling covers $0.40 w/voice-ref quote)', () => {
     // The value MUST match packages/shared/src/polish-version.ts.
     // Bumping the constant without updating this pin fails CI —
     // that's the point: a version bump is a deliberate act, not
@@ -32,7 +32,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // 4-key BYOK wall (HeyGen + Nano Banana + Seedance + Google
     // Flow). Older pipelines stay on disk for rollback until PIVOT
     // 4 flips the generate-form default + hides their cards.
-    expect(POLISH_VERSION).toBe('31.0.40');
+    expect(POLISH_VERSION).toBe('31.0.41');
   });
 
   it('POLISH_RELEASE_NAME is a non-empty human-readable slug', () => {
