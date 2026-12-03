@@ -828,11 +828,18 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
               `Local ffmpeg concat failed: ${concat.error ?? 'unknown'} (${bufs.length} clips)`,
             );
           }
-          // Silence-strip post-pass: anything the trim missed (shorter
-          // tails, mid-clip hesitations) gets cut at -30dB / 500ms. Same
-          // detector the creator-ugc branch used successfully in 31.0.35.
+          // Silence-strip post-pass: only cut DRAMATIC silences (>=1.2s
+          // at -30dB). 31.0.37 user feedback: 500ms threshold was
+          // catching every natural comma pause and making the video
+          // look choppy with jump cuts at every sentence break. Normal
+          // comma pauses are 300-500ms, sentence-end pauses 600-900ms;
+          // anything >=1.2s is the model theatrically holding a beat,
+          // which is what we actually want to remove. Trim-end 1.5s
+          // already handles the clip-boundary dramatic tails, so this
+          // post-pass only cleans up anything mid-clip that slipped
+          // through the chunk sizing.
           const stripped = await removeSilencesFromMp4(concat.buffer, {
-            minSilenceSec: 0.5,
+            minSilenceSec: 1.2,
             thresholdDb: -30,
           });
           if (stripped.wasProcessed) {
