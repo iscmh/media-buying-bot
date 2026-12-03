@@ -675,19 +675,21 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
         //     detector from the creator-ugc branch) catches anything the
         //     trim missed
         //
-        // Cost: VidLab quoted $0.40 per 8s clip on first run (31.0.36
-        // live) — so the effective rate is ~$0.05/sec, not the $0.02/sec
-        // the SKILL doc had. For a 60s ad that's 8 clips × $0.40 = $3.20
-        // video + $0.07 voice-ref + $0.09 image = ~$3.36 per variant. Pin
-        // max_cost_usd at $0.50 per clip ($0.40 × 1.25 headroom) so we
-        // never get another "No route can run this call within
-        // max_cost_usd" failure, but still refuse to fall through to
-        // VidLab 2 at $0.221/sec × 8s = $1.77/clip (that's how 31.0.7
-        // burned $18.21 in one shot).
+        // Cost: $0.02/sec at 360p × 8s = $0.16/clip. For a 60s ad that's
+        // 8 × $0.16 = $1.28 + $0.07 voice-ref + $0.09 image = ~$1.44 per
+        // variant. 31.0.37 first run hit $0.40/clip ($0.05/sec) because
+        // without an explicit resolution VidLab defaults to 720p, which
+        // routes to a premium tier. Pinning resolution='360p' in the
+        // submit below unlocks the cheap vidlab-video-flash tier (same
+        // $0.02/sec Creator UGC used internally via media:'fast').
+        // max_cost_usd pinned at $0.22 per clip ($0.16 × 1.4 headroom)
+        // — tight enough to refuse any route above the cheap tier, loose
+        // enough to absorb small quote jitter.
         const VLF_CLIP_SEC = 8;
         const VLF_WORDS_PER_CHUNK = 18;
         const VLF_TRIM_END_SEC = 1.5;
-        const VLF_PER_CLIP_MAX_COST = 0.5;
+        const VLF_PER_CLIP_MAX_COST = 0.22;
+        const VLF_RESOLUTION = '360p';
 
         // Step 3: chunk the script
         const chunks = await guardedStepRun(step, `chunk-vlf-${stepSuffix}`, async () => {
@@ -722,6 +724,11 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
                   // Start-frame locks the persona across clips.
                   images: [startFrameUrl],
                   aspect_ratio: aspectRatio,
+                  // Pin resolution to 360p — unlocks the cheap $0.02/sec
+                  // tier. Without this, VidLab defaults to 720p and
+                  // quotes at $0.05/sec ($0.40 per 8s clip, 31.0.37
+                  // failure mode).
+                  resolution: VLF_RESOLUTION,
                   // Voice reference is optional — passed only if the
                   // vidlab-audio-1 step succeeded.
                   ...(voiceReferenceUrl ? { audio: voiceReferenceUrl } : {}),
@@ -1273,10 +1280,11 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
       if (modelChoice === 'creator-ugc') {
         variantCost = startFrameCostUsd + (voiceReferenceUrl ? 0.05 : 0) + 1.5;
       } else if (modelChoice === 'vidlab-video-flash') {
-        // vidlab-video-flash ~$0.40 per 8s clip (effective $0.05/sec,
-        // observed on 31.0.36 live) × N clips + image + voice-ref.
-        // googleClipCount reused as the vlf clip count.
-        variantCost = startFrameCostUsd + (voiceReferenceUrl ? 0.07 : 0) + googleClipCount * 0.4;
+        // vidlab-video-flash @ 360p = $0.02/sec × 8s = $0.16/clip ×
+        // N clips + image + voice-ref. googleClipCount reused as the
+        // vlf clip count. (720p variant is $0.05/sec but we pin 360p
+        // in the submit for cheap-tier routing.)
+        variantCost = startFrameCostUsd + (voiceReferenceUrl ? 0.07 : 0) + googleClipCount * 0.16;
       } else {
         const cfg = GOOGLE_MODEL_CONFIG[modelChoice]!;
         variantCost = startFrameCostUsd + googleClipCount * cfg.clipSec * cfg.pricePerSec;
