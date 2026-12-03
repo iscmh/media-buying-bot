@@ -398,6 +398,26 @@ function buildVoiceReferencePrompt(persona: Polish28VariationEntry['persona']): 
   );
 }
 
+/**
+ * Scene directive for vidlab-video-flash `input.prompt`. Short — the
+ * `text` field carries the script, `audio` carries the voice reference
+ * (which drives pacing + anti-sigh behavior), and `images` locks the
+ * persona. This prompt just describes the SHOT. Keeping it short avoids
+ * conflicting with the voice-ref clone.
+ *
+ * Delivery / anti-sigh language is embedded here too since without it
+ * the model's default theatrical delivery leaks back in (same lesson
+ * as the Creator UGC buildCreatorUgcPrompt experiments).
+ */
+function buildVidlabVideoFlashPrompt(persona: Polish28VariationEntry['persona']): string {
+  return [
+    `Static locked-off selfie-camera shot of the exact person in the reference image: a ${persona.age_range} ${persona.ethnicity} ${persona.gender}, ${persona.look}, holding their phone at arm's length and talking casually to the camera.`,
+    `Frame stays fixed on their face for the entire clip — no zooms, no camera movement, no cutaways, no B-roll, no scene changes, no text overlays.`,
+    `Delivery is LOW-KEY, deadpan, matter-of-fact — a tired friend casually telling you something on a voice memo, NOT a commercial actor performing. No dramatic sighs, no gasps, no stretched vowels, no long dramatic pauses, no rising pitch for emphasis. The voice stays even and chill through the whole clip.`,
+    `Natural amateur phone-camera look, bright but not overexposed.`,
+  ].join(' ');
+}
+
 function personaToImagePrompt(persona: Polish28VariationEntry['persona']): string {
   // Translate our persona spec into the kind of plain-English scene
   // ugc-image-1 expects. 31.0.33: switched from "natural expression"
@@ -675,21 +695,27 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
         //     detector from the creator-ugc branch) catches anything the
         //     trim missed
         //
-        // Cost: $0.02/sec at 360p × 8s = $0.16/clip. For a 60s ad that's
-        // 8 × $0.16 = $1.28 + $0.07 voice-ref + $0.09 image = ~$1.44 per
-        // variant. 31.0.37 first run hit $0.40/clip ($0.05/sec) because
-        // without an explicit resolution VidLab defaults to 720p, which
-        // routes to a premium tier. Pinning resolution='360p' in the
-        // submit below unlocks the cheap vidlab-video-flash tier (same
-        // $0.02/sec Creator UGC used internally via media:'fast').
-        // max_cost_usd pinned at $0.22 per clip ($0.16 × 1.4 headroom)
-        // — tight enough to refuse any route above the cheap tier, loose
-        // enough to absorb small quote jitter.
-        const VLF_CLIP_SEC = 8;
-        const VLF_WORDS_PER_CHUNK = 18;
+        // Cost: Per VidLab docs, vidlab-video-flash makes ONE fixed
+        // 10-second clip at $0.02/sec = $0.20 flat. Model has NO
+        // resolution or duration fields — valid fields are only:
+        // prompt, images, audio, text, accent, aspect_ratio, image_mode,
+        // video (31.0.39 400 error confirmed the schema). For a 60s ad:
+        // 7 × $0.20 = $1.40 + $0.07 voice-ref + $0.09 image = ~$1.56
+        // per variant. Same price Creator UGC was getting via media:'fast'.
+        //
+        // IMPORTANT: Pass `prompt` (scene directive) alongside `text`
+        // (script). Docs: "Use `prompt` to describe a scene." Without
+        // it VidLab may route through a pricier generic path — 31.0.37
+        // quoted $0.40 ($0.04/sec) on a submit that had text+images+
+        // audio+aspect_ratio but no `prompt`.
+        //
+        // Chunk at ~22 words to fit the 10s / 25-word hard cap with
+        // margin. max_cost_usd $0.25 = 25% headroom over the $0.20
+        // listed price (historical PER_CLIP_MAX_COST_USD in Polish-31.0.12).
+        const VLF_CLIP_SEC = 10;
+        const VLF_WORDS_PER_CHUNK = 22;
         const VLF_TRIM_END_SEC = 1.5;
-        const VLF_PER_CLIP_MAX_COST = 0.22;
-        const VLF_RESOLUTION = '360p';
+        const VLF_PER_CLIP_MAX_COST = 0.25;
 
         // Step 3: chunk the script
         const chunks = await guardedStepRun(step, `chunk-vlf-${stepSuffix}`, async () => {
@@ -717,23 +743,21 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
                 apiKey,
                 model: 'vidlab-video-flash',
                 input: {
+                  // Scene directive — docs say "Use `prompt` to describe
+                  // a scene." Without this VidLab routes through a
+                  // pricier generic path ($0.40/clip in 31.0.37).
+                  prompt: buildVidlabVideoFlashPrompt(entry.persona),
                   // Verbatim script — vidlab-video-flash reads `text` as
                   // the exact words to speak. Keep punctuation; the TTS
-                  // uses commas / periods to pace.
+                  // uses commas / periods to pace. Hard cap: ~25 words.
                   text: chunkText,
-                  // Start-frame locks the persona across clips.
+                  // Start-frame locks the persona across clips. One
+                  // image → image_mode defaults to first_frame.
                   images: [startFrameUrl],
                   aspect_ratio: aspectRatio,
-                  // Pin resolution to 360p — unlocks the cheap $0.02/sec
-                  // tier. Without this, VidLab defaults to 720p and
-                  // quotes at $0.05/sec ($0.40 per 8s clip, 31.0.37
-                  // failure mode).
-                  resolution: VLF_RESOLUTION,
                   // Voice reference is optional — passed only if the
                   // vidlab-audio-1 step succeeded.
                   ...(voiceReferenceUrl ? { audio: voiceReferenceUrl } : {}),
-                  // `accent` is a hint field (per input-fields.md); leave
-                  // empty — the voice reference drives accent/pacing.
                 },
                 maxCostUsd: VLF_PER_CLIP_MAX_COST,
                 generationJobId: jobId,
@@ -1280,11 +1304,10 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
       if (modelChoice === 'creator-ugc') {
         variantCost = startFrameCostUsd + (voiceReferenceUrl ? 0.05 : 0) + 1.5;
       } else if (modelChoice === 'vidlab-video-flash') {
-        // vidlab-video-flash @ 360p = $0.02/sec × 8s = $0.16/clip ×
-        // N clips + image + voice-ref. googleClipCount reused as the
-        // vlf clip count. (720p variant is $0.05/sec but we pin 360p
-        // in the submit for cheap-tier routing.)
-        variantCost = startFrameCostUsd + (voiceReferenceUrl ? 0.07 : 0) + googleClipCount * 0.16;
+        // vidlab-video-flash = fixed 10s clip × $0.02/sec = $0.20 flat
+        // × N clips + image + voice-ref. googleClipCount reused as the
+        // vlf clip count.
+        variantCost = startFrameCostUsd + (voiceReferenceUrl ? 0.07 : 0) + googleClipCount * 0.2;
       } else {
         const cfg = GOOGLE_MODEL_CONFIG[modelChoice]!;
         variantCost = startFrameCostUsd + googleClipCount * cfg.clipSec * cfg.pricePerSec;

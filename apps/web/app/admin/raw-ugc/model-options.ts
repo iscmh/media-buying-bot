@@ -25,7 +25,7 @@ export const UGC_MODEL_OPTIONS: Array<{
     value: 'vidlab-video-flash',
     label: 'VidLab 1.5 direct (NEW default)',
     description:
-      '~$1.44 per 60s ($0.02/sec × 60s @ 360p + voice-ref + image). Direct talking-head model. Chunked ~8s clips + voice reference clone + ffmpeg trim-end 1.5s + silence-strip post-pass @ 1.2s. Replaces Creator UGC now that /v1/system-runs is disabled.',
+      '~$1.56 per 60s (7 × $0.20 clips + $0.07 voice-ref + $0.09 image). Fixed 10s clips at $0.02/sec. Chunked ~22 words/clip + voice reference clone + ffmpeg trim-end 1.5s + silence-strip @ 1.2s. Replaces Creator UGC now that /v1/system-runs is disabled.',
   },
   {
     value: 'gemini-omni-1.2-flash',
