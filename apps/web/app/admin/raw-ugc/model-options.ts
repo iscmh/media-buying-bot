@@ -10,6 +10,7 @@
  */
 
 export type UgcModelChoice =
+  | 'vidlab-video-flash'
   | 'creator-ugc'
   | 'veo-3.1-fast'
   | 'gemini-omni-1.1-flash'
@@ -21,27 +22,33 @@ export const UGC_MODEL_OPTIONS: Array<{
   description: string;
 }> = [
   {
-    value: 'creator-ugc',
-    label: 'VidLab Creator UGC (current default)',
+    value: 'vidlab-video-flash',
+    label: 'VidLab 1.5 direct (NEW default)',
     description:
-      'Seamless, no obvious cuts. ~$1.50 per 60s. Default dramatic voice can leak through despite prompts.',
+      '~$1.20 per 60s. Direct talking-head model. Chunked 10s clips + voice reference clone + ffmpeg trim + silence-strip post-pass. Replaces Creator UGC now that /v1/system-runs is disabled.',
   },
   {
     value: 'gemini-omni-1.2-flash',
     label: 'Gemini Omni 1.2 Flash (cheapest)',
     description:
-      '~$1.14 per 60s. Newest Google model, 15s clips → fewest concat seams. Chunked + ffmpeg concat. 360p, native audio from prompt.',
+      '~$1.14 per 60s. Newest Google model, 15s clips → fewest concat seams. 360p. Dialogue-in-prompt architecture — may hit content-policy blocks on edgy scripts.',
   },
   {
     value: 'gemini-omni-1.1-flash',
-    label: 'Gemini Omni 1.1 Flash (polish30 model, retrying)',
+    label: 'Gemini Omni 1.1 Flash (polish30 model)',
     description:
-      '~$2.58 per 60s. Previously used via useapi.net with errors; retrying via VidLab. 10s clips, 360p.',
+      '~$2.58 per 60s. 10s clips, 360p. Previously used via useapi.net with errors; retrying via VidLab.',
   },
   {
     value: 'veo-3.1-fast',
     label: 'Veo 3.1 Fast (highest quality, most expensive)',
     description:
       '~$6.00 per 60s @ 720p+audio. Google flagship. 8s clips → most concat seams but best per-clip quality.',
+  },
+  {
+    value: 'creator-ugc',
+    label: 'Creator UGC (DISABLED — system runs down)',
+    description:
+      'VidLab disabled /v1/system-runs on 2026-12-03 ("Systems are coming soon"). Pick another option until this comes back.',
   },
 ];

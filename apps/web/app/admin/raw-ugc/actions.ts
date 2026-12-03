@@ -77,7 +77,8 @@ export interface SubmitRawUgcInput {
   ethnicity: string;
   look: string;
   script: string;
-  /** Model backend picked by the admin. Defaults to 'creator-ugc'. */
+  /** Model backend picked by the admin. Defaults to 'vidlab-video-flash'
+   * post-31.0.36 (creator-ugc disabled by VidLab 2026-12-03). */
   modelChoice?: UgcModelChoice;
   /** Kept for backwards compat with the form; not used by VidLab. */
   videoName?: string;
@@ -124,7 +125,7 @@ export async function submitRawUgcAction(input: SubmitRawUgcInput): Promise<Subm
     };
   }
 
-  const modelChoice: UgcModelChoice = input.modelChoice ?? 'creator-ugc';
+  const modelChoice: UgcModelChoice = input.modelChoice ?? 'vidlab-video-flash';
 
   // ───── Insert a generation_jobs row for the Inngest worker to drive ─────
   const db = getDb();
