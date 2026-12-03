@@ -675,16 +675,19 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
         //     detector from the creator-ugc branch) catches anything the
         //     trim missed
         //
-        // Cost: ~$1.20 per 60s @ $0.02/sec × 60s + voice-ref ~$0.07 +
-        // image $0.09 = ~$1.36 per variant. Cheaper than Creator UGC's
-        // $1.50+ ceiling. Per-clip max_cost_usd pinned at 0.25 ($0.02/sec
-        // × 8s × 1.5 headroom = $0.24) to keep us on vidlab-video-flash
-        // routing and NOT fall through to VidLab 2 at $0.221/sec (which
-        // would 10x the bill, as 31.0.7 learned).
+        // Cost: VidLab quoted $0.40 per 8s clip on first run (31.0.36
+        // live) — so the effective rate is ~$0.05/sec, not the $0.02/sec
+        // the SKILL doc had. For a 60s ad that's 8 clips × $0.40 = $3.20
+        // video + $0.07 voice-ref + $0.09 image = ~$3.36 per variant. Pin
+        // max_cost_usd at $0.50 per clip ($0.40 × 1.25 headroom) so we
+        // never get another "No route can run this call within
+        // max_cost_usd" failure, but still refuse to fall through to
+        // VidLab 2 at $0.221/sec × 8s = $1.77/clip (that's how 31.0.7
+        // burned $18.21 in one shot).
         const VLF_CLIP_SEC = 8;
         const VLF_WORDS_PER_CHUNK = 18;
         const VLF_TRIM_END_SEC = 1.5;
-        const VLF_PER_CLIP_MAX_COST = 0.25;
+        const VLF_PER_CLIP_MAX_COST = 0.5;
 
         // Step 3: chunk the script
         const chunks = await guardedStepRun(step, `chunk-vlf-${stepSuffix}`, async () => {
@@ -1263,10 +1266,10 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
       if (modelChoice === 'creator-ugc') {
         variantCost = startFrameCostUsd + (voiceReferenceUrl ? 0.05 : 0) + 1.5;
       } else if (modelChoice === 'vidlab-video-flash') {
-        // vidlab-video-flash @ $0.02/sec × 8s per clip × N clips + image
-        // + voice-ref. googleClipCount reused as the vlf clip count.
-        variantCost =
-          startFrameCostUsd + (voiceReferenceUrl ? 0.07 : 0) + googleClipCount * 8 * 0.02;
+        // vidlab-video-flash ~$0.40 per 8s clip (effective $0.05/sec,
+        // observed on 31.0.36 live) × N clips + image + voice-ref.
+        // googleClipCount reused as the vlf clip count.
+        variantCost = startFrameCostUsd + (voiceReferenceUrl ? 0.07 : 0) + googleClipCount * 0.4;
       } else {
         const cfg = GOOGLE_MODEL_CONFIG[modelChoice]!;
         variantCost = startFrameCostUsd + googleClipCount * cfg.clipSec * cfg.pricePerSec;
