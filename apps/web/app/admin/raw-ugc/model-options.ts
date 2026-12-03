@@ -22,22 +22,16 @@ export const UGC_MODEL_OPTIONS: Array<{
   description: string;
 }> = [
   {
-    value: 'creator-ugc',
-    label: 'Creator UGC (default — best quality prompting)',
-    description:
-      '~$1.50 per 60s. Full buildCreatorUgcPrompt + buildCreatorUgcBrief delivery directives (anti-sigh, deadpan, scene control) via /v1/system-runs. VidLab briefly disabled this 2026-12-03 — retry; if still down you\'ll see "Systems are coming soon" and we fall back to direct.',
-  },
-  {
     value: 'vidlab-video-flash',
-    label: 'VidLab 1.5 direct (fallback if Creator UGC is down)',
+    label: 'VidLab 1.5 direct (NEW default — Creator UGC paused)',
     description:
-      '~$2.96 per 60s with voice-ref. Fixed 10s Talking Video clips. Only takes `text` (verbatim script) — NO prompt field for delivery directives, so quality control is limited to start-frame image + voice reference. Use when Creator UGC is disabled.',
+      '~$2.96 per 60s ($0.04/sec × 70s + voice-ref + image). Fixed 10s Talking Video clips. Delivery prompting via 80-char `accent` hint + deadpan start-frame image + voice reference clone. Chunked ~22 words/clip + ffmpeg trim-end 1.5s + silence-strip @ 1.2s.',
   },
   {
     value: 'gemini-omni-1.2-flash',
     label: 'Gemini Omni 1.2 Flash (cheapest)',
     description:
-      '~$1.14 per 60s. Newest Google model, 15s clips → fewest concat seams. 360p. Dialogue-in-prompt architecture — may hit content-policy blocks on edgy scripts.',
+      '~$1.14 per 60s. Newest Google model, 15s clips → fewest concat seams. 360p. Dialogue-in-prompt architecture (full delivery directive) — may hit content-policy blocks on edgy scripts.',
   },
   {
     value: 'gemini-omni-1.1-flash',
@@ -50,5 +44,11 @@ export const UGC_MODEL_OPTIONS: Array<{
     label: 'Veo 3.1 Fast (highest quality, most expensive)',
     description:
       '~$6.00 per 60s @ 720p+audio. Google flagship. 8s clips → most concat seams but best per-clip quality.',
+  },
+  {
+    value: 'creator-ugc',
+    label: 'Creator UGC (DISABLED — VidLab paused /v1/system-runs)',
+    description:
+      'VidLab paused /v1/system-runs 2026-12-03 and re-confirmed paused 2026-12-04. "Systems are coming soon." Pick vidlab-video-flash above until VidLab re-enables.',
   },
 ];

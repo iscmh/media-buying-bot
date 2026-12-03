@@ -400,20 +400,22 @@ function buildVoiceReferencePrompt(persona: Polish28VariationEntry['persona']): 
 
 function personaToImagePrompt(persona: Polish28VariationEntry['persona']): string {
   // Translate our persona spec into the kind of plain-English scene
-  // ugc-image-1 expects. 31.0.33: switched from "natural expression"
-  // (which ugc-image-1 interprets as "slight warm smile") to an
-  // explicitly NEUTRAL face. Theory: the start-frame image seeds the
-  // Creator UGC generator's emotional tone. A smiling start frame
-  // nudges the delivery toward animated / dramatic. A neutral face
-  // nudges it toward chill / casual, matching the voice reference's
-  // deadpan pacing.
+  // ugc-image-1 expects. 31.0.43: since direct Talking Video mode on
+  // vidlab-video-flash has NO `prompt` field (only `text` + `accent`
+  // 80-char hint), the START FRAME is the primary channel for seeding
+  // delivery vibe. ugc-image-1 → the generated face / posture / mood
+  // leaks into every frame of the 10s clip, so we pack delivery
+  // directive language into the image prompt: deadpan face, tired-
+  // friend body language, no commercial energy.
   return (
     `A ${persona.age_range} ${persona.ethnicity} ${persona.gender}, ` +
-    `${persona.look}, holding their phone at arm's length and about to speak into the camera, ` +
+    `${persona.look}, holding their phone at arm's length as if about to leave a casual voice memo to a friend, ` +
     `shot on a phone, selfie framing, ` +
-    `NEUTRAL relaxed expression — mouth slightly closed, no smile, no frown, ` +
-    `just a calm resting face like someone about to leave a casual voice memo, ` +
-    `vertical 9:16 aspect, bright but not overexposed, amateur phone-camera look.`
+    `DEADPAN relaxed expression — mouth slightly closed, zero smile, zero frown, slight blank boredom, ` +
+    `tired-friend energy, like someone recording between errands on their couch at 9pm, ` +
+    `NOT a commercial actor, NOT an energetic influencer, NOT performing for the camera, ` +
+    `just a chill real person about to tell you something low-key, ` +
+    `vertical 9:16 aspect, natural indoor lighting, amateur phone-camera look, no professional polish.`
   );
 }
 
@@ -450,7 +452,7 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
     const data = event.data as Polish32VidlabVariantEventPayload;
     const { jobId, userId, variantIndex, entry } = data;
     const aspectRatio = data.aspectRatio ?? '9:16';
-    const modelChoice: UgcModelChoice = data.modelChoice ?? 'creator-ugc';
+    const modelChoice: UgcModelChoice = data.modelChoice ?? 'vidlab-video-flash';
     const stepSuffix = `v${variantIndex}`;
 
     const isGoogleModel =
@@ -675,33 +677,39 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
         //     detector from the creator-ugc branch) catches anything the
         //     trim missed
         //
-        // Cost: Per VidLab docs, vidlab-video-flash makes ONE fixed
-        // 10-second clip at $0.02/sec = $0.20 flat (Text-to-Video or
-        // Talking Video). Model has NO resolution or duration fields —
-        // valid: prompt, images, audio, text, accent, aspect_ratio,
-        // image_mode, video (31.0.39 400 confirmed the schema).
+        // Updated per 2026-12-04 docs (user pasted the current VidLab
+        // spec). Key facts:
+        //   - Pricing is now $0.04/sec listed (was $0.02/sec pre-update).
+        //     10s clip = $0.40 flat. That's not voice-ref overhead; it's
+        //     the new base price. 31.0.37's $0.40 quote matched this.
+        //   - Four modes: Text-to-Video (prompt only), Image-to-Video
+        //     (prompt + up to 15 images, silent), Reference-to-Video
+        //     (prompt + reference images/video, silent), Talking Video
+        //     (text + optional images[1] start frame + optional audio
+        //     voice reference + optional accent).
+        //   - Talking Video mode does NOT accept `prompt` AT ALL. Only
+        //     `text, accent, aspect_ratio, images, audio`. The 400 in
+        //     31.0.40 was Talking Video rejecting the `prompt` field.
+        //   - `accent` field: up to 80 chars, "optional spoken accent
+        //     hint." THIS is our delivery-directive channel on direct
+        //     Talking Video — we use it to pass anti-sigh / deadpan
+        //     pacing instructions in <80 chars.
+        //   - images in Talking Video is 1 file (start frame only). The
+        //     "up to 15 images" is Image-to-Video mode, which doesn't
+        //     generate speech.
         //
-        // `prompt` and `text` are MUTUALLY EXCLUSIVE: 31.0.40 400 said
-        // "Send a video prompt or a Talking Video script." We send
-        // `text` (Talking Video mode) so we can pass a verbatim script
-        // of any length ≤25 words.
-        //
-        // Observed on 31.0.37: with `audio` voice reference, clip
-        // quoted $0.40 instead of $0.20 — VidLab appears to bill the
-        // TTS pass separately on direct calls (Creator UGC was
-        // batching it into one $0.02/sec rate). We accept $0.40/clip
-        // with audio for the anti-sigh pacing control it buys us; a
-        // 60s ad becomes 7 × $0.40 + $0.07 voice-ref + $0.09 image =
-        // ~$2.96. max_cost_usd $0.50 clears $0.40 quote with 25%
-        // headroom, still well below the $1.77/clip that would route
-        // to VidLab 2 at $0.221/sec.
-        //
-        // Chunk at ~22 words to fit the 10s / 25-word hard cap with
-        // margin.
+        // Expected cost for a 60s ad: 7 × $0.40 + $0.07 voice-ref +
+        // $0.09 image = ~$2.96. max_cost_usd $0.50 clears the $0.40
+        // quote with 25% headroom.
         const VLF_CLIP_SEC = 10;
         const VLF_WORDS_PER_CHUNK = 22;
         const VLF_TRIM_END_SEC = 1.5;
         const VLF_PER_CLIP_MAX_COST = 0.5;
+        // 80-char delivery directive. `accent` is the only prompting
+        // channel direct Talking Video gives us. Keep it tight: anti-
+        // sigh + deadpan + no dramatic pauses. Longer strings risk
+        // VidLab rejecting it (80-char cap in docs).
+        const VLF_ACCENT = 'casual deadpan conversational, no sighs no gasps no dramatic pauses';
 
         // Step 3: chunk the script
         const chunks = await guardedStepRun(step, `chunk-vlf-${stepSuffix}`, async () => {
@@ -729,24 +737,17 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
                 apiKey,
                 model: 'vidlab-video-flash',
                 input: {
-                  // `prompt` and `text` are MUTUALLY EXCLUSIVE on direct
-                  // vidlab-video-flash (31.0.40 400: "Send a video
-                  // prompt or a Talking Video script"). We want Talking
-                  // Video mode, so send `text` only. The scene (static
-                  // selfie cam, persona) comes from the start-frame
-                  // image; delivery pacing comes from the voice reference.
+                  // Talking Video mode. Takes `text` (verbatim script),
+                  // `accent` (80-char delivery hint — our only prompting
+                  // channel here), `images` (1 start frame), `audio`
+                  // (voice reference), `aspect_ratio`. NO `prompt` field
+                  // in this mode — that's Text-to-Video / Image-to-Video.
                   text: chunkText,
-                  // Start-frame locks the persona across clips. One
-                  // image → image_mode defaults to first_frame.
+                  accent: VLF_ACCENT,
                   images: [startFrameUrl],
                   aspect_ratio: aspectRatio,
-                  // Voice reference drives pacing + deadpan delivery.
-                  // Note: adding `audio` may push the clip price from
-                  // $0.20 to $0.40 on direct calls (VidLab bills the
-                  // TTS pass separately, unlike Creator UGC which
-                  // batched it). We accept that trade for the anti-sigh
-                  // benefit. ceiling = $0.50 covers both $0.20 and
-                  // $0.40 quotes.
+                  // Voice reference drives pacing + character clone.
+                  // Optional; skipped if vidlab-audio-1 step failed.
                   ...(voiceReferenceUrl ? { audio: voiceReferenceUrl } : {}),
                 },
                 maxCostUsd: VLF_PER_CLIP_MAX_COST,
@@ -1294,12 +1295,11 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
       if (modelChoice === 'creator-ugc') {
         variantCost = startFrameCostUsd + (voiceReferenceUrl ? 0.05 : 0) + 1.5;
       } else if (modelChoice === 'vidlab-video-flash') {
-        // vidlab-video-flash = fixed 10s clip. $0.20 without audio or
-        // $0.40 with audio voice reference × N clips + image + voice-ref.
-        // googleClipCount reused as the vlf clip count.
-        const perClip = voiceReferenceUrl ? 0.4 : 0.2;
-        variantCost =
-          startFrameCostUsd + (voiceReferenceUrl ? 0.07 : 0) + googleClipCount * perClip;
+        // vidlab-video-flash = fixed 10s clip × $0.04/sec listed = $0.40
+        // flat per clip × N clips + image + voice-ref. googleClipCount
+        // reused as the vlf clip count. Price was $0.02/sec pre-2026-12-04
+        // VidLab update; current docs show $0.04/sec.
+        variantCost = startFrameCostUsd + (voiceReferenceUrl ? 0.07 : 0) + googleClipCount * 0.4;
       } else {
         const cfg = GOOGLE_MODEL_CONFIG[modelChoice]!;
         variantCost = startFrameCostUsd + googleClipCount * cfg.clipSec * cfg.pricePerSec;
