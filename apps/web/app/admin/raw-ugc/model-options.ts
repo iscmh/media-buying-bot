@@ -22,10 +22,16 @@ export const UGC_MODEL_OPTIONS: Array<{
   description: string;
 }> = [
   {
-    value: 'vidlab-video-flash',
-    label: 'VidLab 1.5 direct (NEW default)',
+    value: 'creator-ugc',
+    label: 'Creator UGC (default — best quality prompting)',
     description:
-      '~$2.96 per 60s with voice-ref (7 × $0.40 clips + $0.07 voice-ref + $0.09 image) — or ~$1.49 without voice-ref ($0.20/clip). Fixed 10s Talking Video clips. Chunked ~22 words/clip + voice reference clone + ffmpeg trim-end 1.5s + silence-strip @ 1.2s. Replaces Creator UGC now that /v1/system-runs is disabled.',
+      '~$1.50 per 60s. Full buildCreatorUgcPrompt + buildCreatorUgcBrief delivery directives (anti-sigh, deadpan, scene control) via /v1/system-runs. VidLab briefly disabled this 2026-12-03 — retry; if still down you\'ll see "Systems are coming soon" and we fall back to direct.',
+  },
+  {
+    value: 'vidlab-video-flash',
+    label: 'VidLab 1.5 direct (fallback if Creator UGC is down)',
+    description:
+      '~$2.96 per 60s with voice-ref. Fixed 10s Talking Video clips. Only takes `text` (verbatim script) — NO prompt field for delivery directives, so quality control is limited to start-frame image + voice reference. Use when Creator UGC is disabled.',
   },
   {
     value: 'gemini-omni-1.2-flash',
@@ -44,11 +50,5 @@ export const UGC_MODEL_OPTIONS: Array<{
     label: 'Veo 3.1 Fast (highest quality, most expensive)',
     description:
       '~$6.00 per 60s @ 720p+audio. Google flagship. 8s clips → most concat seams but best per-clip quality.',
-  },
-  {
-    value: 'creator-ugc',
-    label: 'Creator UGC (DISABLED — system runs down)',
-    description:
-      'VidLab disabled /v1/system-runs on 2026-12-03 ("Systems are coming soon"). Pick another option until this comes back.',
   },
 ];

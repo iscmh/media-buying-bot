@@ -450,7 +450,7 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
     const data = event.data as Polish32VidlabVariantEventPayload;
     const { jobId, userId, variantIndex, entry } = data;
     const aspectRatio = data.aspectRatio ?? '9:16';
-    const modelChoice: UgcModelChoice = data.modelChoice ?? 'vidlab-video-flash';
+    const modelChoice: UgcModelChoice = data.modelChoice ?? 'creator-ugc';
     const stepSuffix = `v${variantIndex}`;
 
     const isGoogleModel =

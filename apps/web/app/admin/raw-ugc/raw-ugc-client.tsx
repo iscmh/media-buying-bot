@@ -48,7 +48,7 @@ export function RawUgcClient() {
     'Shoulder-length brown hair, light makeup, white t-shirt, soft natural daylight from a window, warm friendly expression, filmed on an iPhone front camera in a plain bedroom.',
   );
   const [script, setScript] = React.useState<string>('');
-  const [modelChoice, setModelChoice] = React.useState<UgcModelChoice>('vidlab-video-flash');
+  const [modelChoice, setModelChoice] = React.useState<UgcModelChoice>('creator-ugc');
   const [state, setState] = React.useState<JobState>({ kind: 'idle' });
 
   const canSubmit = state.kind === 'idle' || state.kind === 'completed' || state.kind === 'failed';
