@@ -765,52 +765,114 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
           clipSubmits.push(sub);
         }
 
-        // Step 5a: Poll each clip until succeeded.
+        // Step 5a: Poll each clip until succeeded. On transient file-
+        // prep failures ("The input files could not be prepared. Please
+        // try again." — observed 2026-12-04 clip 1 of a 2-clip run while
+        // clip 0 succeeded) resubmit the SAME chunk with a fresh
+        // Idempotency-Key and resume polling against the new generation.
+        // Retries up to 2 times per clip (3 total attempts); real
+        // failures (content_policy, invalid_input, max_cost_exceeded,
+        // etc.) still throw immediately.
+        const VLF_CLIP_MAX_RETRIES = 2;
         const clipVideoUrls: string[] = new Array(clipSubmits.length);
         for (const sub of clipSubmits) {
+          let currentGenerationId = sub.generationId;
+          let retryCount = 0;
           let finalUrl: string | null = null;
-          for (let attempt = 0; attempt < CLIP_POLL_MAX_ATTEMPTS; attempt++) {
-            const pollResult = await guardedStepRun(
-              step,
-              `poll-vlf-${stepSuffix}-c${sub.chunkIndex}-${attempt}`,
-              async () => {
-                const apiKey = resolveVidlabApiKey();
-                try {
-                  const gen = await pollVidlabGeneration({
-                    userId,
-                    apiKey,
-                    generationId: sub.generationId,
-                    waitSeconds: CLIP_POLL_WAIT_SECONDS,
-                    generationJobId: jobId,
-                  });
-                  return safeInngestStepReturn({
-                    status: gen.status,
-                    url: gen.outputs?.[0]?.url ?? null,
-                    errorMessage: gen.error?.message ?? null,
-                    errorCode: gen.error?.code ?? null,
-                  });
-                } catch (err) {
-                  const message = err instanceof VidlabClientError ? err.message : String(err);
-                  throw new Error(`poll-vlf c${sub.chunkIndex}: ${message}`);
-                }
-              },
-            );
-            if (pollResult.status === 'failed') {
-              throw new Error(
-                `variant ${variantIndex} vidlab-video-flash clip ${sub.chunkIndex} failed: ` +
-                  `${pollResult.errorMessage ?? pollResult.errorCode ?? 'unknown'}`,
+
+          retryLoop: while (retryCount <= VLF_CLIP_MAX_RETRIES) {
+            for (let attempt = 0; attempt < CLIP_POLL_MAX_ATTEMPTS; attempt++) {
+              const genIdForClosure = currentGenerationId;
+              const pollResult = await guardedStepRun(
+                step,
+                `poll-vlf-${stepSuffix}-c${sub.chunkIndex}-r${retryCount}-${attempt}`,
+                async () => {
+                  const apiKey = resolveVidlabApiKey();
+                  try {
+                    const gen = await pollVidlabGeneration({
+                      userId,
+                      apiKey,
+                      generationId: genIdForClosure,
+                      waitSeconds: CLIP_POLL_WAIT_SECONDS,
+                      generationJobId: jobId,
+                    });
+                    return safeInngestStepReturn({
+                      status: gen.status,
+                      url: gen.outputs?.[0]?.url ?? null,
+                      errorMessage: gen.error?.message ?? null,
+                      errorCode: gen.error?.code ?? null,
+                    });
+                  } catch (err) {
+                    const message = err instanceof VidlabClientError ? err.message : String(err);
+                    throw new Error(`poll-vlf c${sub.chunkIndex}: ${message}`);
+                  }
+                },
               );
-            }
-            if (pollResult.status === 'succeeded') {
-              if (!pollResult.url) {
+
+              if (pollResult.status === 'failed') {
+                const errMsg = (pollResult.errorMessage ?? '').toLowerCase();
+                const isTransientFilePrep =
+                  errMsg.includes('input files could not be prepared') ||
+                  errMsg.includes('please try again');
+                if (isTransientFilePrep && retryCount < VLF_CLIP_MAX_RETRIES) {
+                  console.warn(
+                    `[polish32-vidlab-variant] v${variantIndex} clip ${sub.chunkIndex} ` +
+                      `transient file-prep failure (retry ${retryCount + 1}/${VLF_CLIP_MAX_RETRIES}): ` +
+                      `${pollResult.errorMessage}`,
+                  );
+                  const resub = await guardedStepRun(
+                    step,
+                    `resubmit-vlf-${stepSuffix}-c${sub.chunkIndex}-r${retryCount + 1}`,
+                    async () => {
+                      const apiKey = resolveVidlabApiKey();
+                      try {
+                        const { generation } = await submitVidlabGeneration({
+                          userId,
+                          apiKey,
+                          model: 'vidlab-video-flash',
+                          input: {
+                            text: chunks.chunks[sub.chunkIndex]!,
+                            accent: VLF_ACCENT,
+                            images: [startFrameUrl],
+                            aspect_ratio: aspectRatio,
+                            ...(voiceReferenceUrl ? { audio: voiceReferenceUrl } : {}),
+                          },
+                          maxCostUsd: VLF_PER_CLIP_MAX_COST,
+                          generationJobId: jobId,
+                        });
+                        return safeInngestStepReturn({ generationId: generation.id });
+                      } catch (err) {
+                        const message =
+                          err instanceof VidlabClientError ? err.message : String(err);
+                        throw new Error(`resubmit-vlf c${sub.chunkIndex}: ${message}`);
+                      }
+                    },
+                  );
+                  currentGenerationId = resub.generationId;
+                  retryCount++;
+                  continue retryLoop;
+                }
                 throw new Error(
-                  `variant ${variantIndex} vidlab-video-flash clip ${sub.chunkIndex} succeeded but no url`,
+                  `variant ${variantIndex} vidlab-video-flash clip ${sub.chunkIndex} failed: ` +
+                    `${pollResult.errorMessage ?? pollResult.errorCode ?? 'unknown'}`,
                 );
               }
-              finalUrl = pollResult.url;
-              break;
+              if (pollResult.status === 'succeeded') {
+                if (!pollResult.url) {
+                  throw new Error(
+                    `variant ${variantIndex} vidlab-video-flash clip ${sub.chunkIndex} succeeded but no url`,
+                  );
+                }
+                finalUrl = pollResult.url;
+                break retryLoop;
+              }
             }
+            // Polling exhausted without reaching a terminal state —
+            // break out of the retry loop too (no point resubmitting
+            // when the issue is latency, not a failure).
+            break;
           }
+
           if (!finalUrl) {
             throw new Error(
               `variant ${variantIndex} vidlab-video-flash clip ${sub.chunkIndex} did not finish within ` +

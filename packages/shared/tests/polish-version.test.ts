@@ -22,7 +22,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // covered by the existing 28.\d+.\d+ arm above.
   });
 
-  it('is currently 31.0.43 (Polish-31 PIVOT 3 vidlab-video-flash Talking Video with accent hint — Creator UGC still paused per 2026-12-04 confirmation, docs clarify Talking Video has NO prompt field but DOES have 80-char accent hint; packing anti-sigh directive into accent + richer deadpan start-frame to compensate; pricing updated to $0.04/sec per new docs)', () => {
+  it('is currently 31.0.44 (Polish-31 PIVOT 3 vidlab-video-flash per-clip retry on transient file-prep failures — "The input files could not be prepared. Please try again." resubmits clip up to 2x with fresh idempotency key before throwing)', () => {
     // The value MUST match packages/shared/src/polish-version.ts.
     // Bumping the constant without updating this pin fails CI —
     // that's the point: a version bump is a deliberate act, not
@@ -32,7 +32,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // 4-key BYOK wall (HeyGen + Nano Banana + Seedance + Google
     // Flow). Older pipelines stay on disk for rollback until PIVOT
     // 4 flips the generate-form default + hides their cards.
-    expect(POLISH_VERSION).toBe('31.0.43');
+    expect(POLISH_VERSION).toBe('31.0.44');
   });
 
   it('POLISH_RELEASE_NAME is a non-empty human-readable slug', () => {
