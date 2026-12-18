@@ -22,7 +22,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // covered by the existing 28.\d+.\d+ arm above.
   });
 
-  it('is currently 31.0.52 (Polish-31 Muse Video 2 standard tier — drop audios[] from submit, skip vidlab-audio-1 voice-ref step for muse-video-2; keeps clip on $0.03/s standard tier instead of $0.08/s extended; drops per-60s cost from ~$5 → ~$1.89; Muse synthesizes its own voice from the prompt dialogue which the user confirmed is still good quality)', () => {
+  it('is currently 31.0.53 (Polish-31 Muse Video 2 content-policy diagnostic — on clip failures the error now surfaces gen.error.reason + a 500-char raw JSON dump of gen.error so we see Meta\'s block_reasons[] / rule type, not just a generic "content_policy_violation" message; user hit a block on a survey-rewards script that named Walmart/Target/Amazon/MasterCard + $500 payouts = classic Meta fake-endorsement + known-entity trip)', () => {
     // The value MUST match packages/shared/src/polish-version.ts.
     // Bumping the constant without updating this pin fails CI —
     // that's the point: a version bump is a deliberate act, not
@@ -32,7 +32,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // 4-key BYOK wall (HeyGen + Nano Banana + Seedance + Google
     // Flow). Older pipelines stay on disk for rollback until PIVOT
     // 4 flips the generate-form default + hides their cards.
-    expect(POLISH_VERSION).toBe('31.0.52');
+    expect(POLISH_VERSION).toBe('31.0.53');
   });
 
   it('POLISH_RELEASE_NAME is a non-empty human-readable slug', () => {

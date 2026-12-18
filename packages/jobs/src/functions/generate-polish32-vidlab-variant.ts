@@ -1617,11 +1617,19 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
                     waitSeconds: CLIP_POLL_WAIT_SECONDS,
                     generationJobId: jobId,
                   });
+                  // Capture the FULL error object (incl. Meta's
+                  // block_reasons[] that come through VidLab as extra
+                  // fields on gen.error) so clip-failure errors surface
+                  // the exact rule that tripped, not just the generic
+                  // "content_policy_violation" code. See 31.0.53 for
+                  // the content-policy diagnostic rationale.
                   return safeInngestStepReturn({
                     status: gen.status,
                     url: gen.outputs?.[0]?.url ?? null,
                     errorMessage: gen.error?.message ?? null,
                     errorCode: gen.error?.code ?? null,
+                    errorReason: gen.error?.reason ?? null,
+                    errorRaw: gen.error ? JSON.stringify(gen.error).slice(0, 500) : null,
                   });
                 } catch (err) {
                   const message = err instanceof VidlabClientError ? err.message : String(err);
@@ -1632,7 +1640,9 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
             if (pollResult.status === 'failed') {
               throw new Error(
                 `variant ${variantIndex} muse-video-2 clip ${sub.chunkIndex} failed: ` +
-                  `${pollResult.errorMessage ?? pollResult.errorCode ?? 'unknown'}`,
+                  `${pollResult.errorMessage ?? pollResult.errorCode ?? 'unknown'}` +
+                  (pollResult.errorReason ? ` [reason: ${pollResult.errorReason}]` : '') +
+                  (pollResult.errorRaw ? ` [raw: ${pollResult.errorRaw}]` : ''),
               );
             }
             if (pollResult.status === 'succeeded') {
