@@ -1215,7 +1215,9 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
                 sourceUrl: startFrameUrl,
                 contentType: 'image/png',
                 filename: `start-frame-v${variantIndex}.png`,
-                format: 'image',
+                // TopView `format` is a lowercase file extension, not a
+                // category. See TopviewUploadFormat.
+                format: 'png',
                 generationJobId: jobId,
               });
               return safeInngestStepReturn({ fileId: r.fileId });
@@ -1245,7 +1247,7 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
                   sourceUrl: voiceReferenceUrl!,
                   contentType: 'audio/mpeg',
                   filename: `voice-ref-v${variantIndex}.mp3`,
-                  format: 'audio',
+                  format: 'mp3',
                   generationJobId: jobId,
                 });
                 return safeInngestStepReturn({ fileId: r.fileId });

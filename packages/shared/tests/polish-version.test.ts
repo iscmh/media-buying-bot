@@ -22,7 +22,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // covered by the existing 28.\d+.\d+ arm above.
   });
 
-  it('is currently 31.0.47 (Polish-31 TopView upload endpoint + envelope fixes — upload is GET /v1/upload/credential?format=image (not POST /v1/file/upload_credential), response envelope is {code,message,result} (not {code,msg,data}), reverted photo_avatar → video_avatar mistaken rename from 31.0.46; HTTP 401 on upload was actually a 404 masked as 401 by TopView gateway)', () => {
+  it('is currently 31.0.48 (Polish-31 TopView upload `format` is a lowercase file EXTENSION — not a category — found by reading official topviewai/skill upload.py: valid values are png/jpg/jpeg/bmp/webp/mp3/wav/m4a/mp4/avi/mov. Our `format=image` was bounced as HTTP 401 by their auth gateway. Fixed to format=png for images and format=mp3 for voice-ref audio; also added empty needAccelerateUrl param to match official client exactly)', () => {
     // The value MUST match packages/shared/src/polish-version.ts.
     // Bumping the constant without updating this pin fails CI —
     // that's the point: a version bump is a deliberate act, not
@@ -32,7 +32,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // 4-key BYOK wall (HeyGen + Nano Banana + Seedance + Google
     // Flow). Older pipelines stay on disk for rollback until PIVOT
     // 4 flips the generate-form default + hides their cards.
-    expect(POLISH_VERSION).toBe('31.0.47');
+    expect(POLISH_VERSION).toBe('31.0.48');
   });
 
   it('POLISH_RELEASE_NAME is a non-empty human-readable slug', () => {

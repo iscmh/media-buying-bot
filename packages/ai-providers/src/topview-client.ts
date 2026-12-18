@@ -246,10 +246,26 @@ export function redactTopviewApiKey(input: string): string {
 // File upload: get upload credential → PUT bytes → return fileId
 // ─────────────────────────────────────────────────────────────────────────
 
-/** TopView accepts `format` as one of a fixed set of file-kind labels on
- * the upload-credential request. We only ever upload images (ugc-image-1
- * start-frame output) and audio (vidlab-audio-1 voice-ref output). */
-export type TopviewUploadFormat = 'image' | 'audio' | 'video';
+/** TopView's `format` query param on the upload-credential call is a
+ * lowercase FILE EXTENSION (no dot), NOT a category or MIME type. From
+ * the official topviewai/skill scripts/shared/upload.py: accepted values
+ * are png, jpg, jpeg, bmp, webp, mp3, wav, m4a, mp4, avi, mov.
+ *
+ * Polish-31.0.47 passed `format=image` and got HTTP 401 from TopView's
+ * auth gateway — it rejects invalid format values that way instead of
+ * returning a cleaner 400. */
+export type TopviewUploadFormat =
+  | 'png'
+  | 'jpg'
+  | 'jpeg'
+  | 'bmp'
+  | 'webp'
+  | 'mp3'
+  | 'wav'
+  | 'm4a'
+  | 'mp4'
+  | 'avi'
+  | 'mov';
 
 /** Upload a buffer to TopView and return a fileId ref usable in submit calls.
  *
@@ -283,7 +299,10 @@ export async function uploadTopviewFile(input: {
   >({
     userId: input.userId,
     provider: 'topview',
-    url: `${TOPVIEW_BASE_URL}/upload/credential?format=${encodeURIComponent(input.format)}`,
+    // Match the official topviewai/skill upload.py exactly: both query
+    // params present (needAccelerateUrl empty). The empty value is on
+    // purpose; omitting the param entirely sometimes trips validation.
+    url: `${TOPVIEW_BASE_URL}/upload/credential?format=${encodeURIComponent(input.format)}&needAccelerateUrl=`,
     method: 'GET',
     headers: authHeaders(input.apiKey, input.uid),
     timeoutMs: UPLOAD_CRED_TIMEOUT_MS,
