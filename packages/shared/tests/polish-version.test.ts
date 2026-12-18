@@ -22,7 +22,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // covered by the existing 28.\d+.\d+ arm above.
   });
 
-  it('is currently 31.0.61 (Polish-31 Wan 4 Preview longer poll ceiling — bumped from shared 10min default to 40min (40 × 60s) because preview capacity is limited and 45s @ 720p clips routinely take 15-30min during busy periods; also better timeout error message)', () => {
+  it('is currently 31.0.62 (Polish-31 Wan 4 Preview transient-error tolerance — VidLab gateway 502/503/504 on a poll now treated as "still running" instead of throwing; outer poll loop just continues to the next attempt; only permanent errors like invalid_input or auth throw)', () => {
     // The value MUST match packages/shared/src/polish-version.ts.
     // Bumping the constant without updating this pin fails CI —
     // that's the point: a version bump is a deliberate act, not
@@ -32,7 +32,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // 4-key BYOK wall (HeyGen + Nano Banana + Seedance + Google
     // Flow). Older pipelines stay on disk for rollback until PIVOT
     // 4 flips the generate-form default + hides their cards.
-    expect(POLISH_VERSION).toBe('31.0.61');
+    expect(POLISH_VERSION).toBe('31.0.62');
   });
 
   it('POLISH_RELEASE_NAME is a non-empty human-readable slug', () => {

@@ -2198,6 +2198,27 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
                     errorRaw: gen.error ? JSON.stringify(gen.error).slice(0, 500) : null,
                   });
                 } catch (err) {
+                  // 31.0.62: don't fail the whole run on a transient
+                  // VidLab gateway hiccup. 502/503/504 or classified
+                  // vidlab_transient → treat as "still running", let
+                  // the outer loop poll again on the next iteration.
+                  // Only permanent errors (invalid_input, auth, etc.)
+                  // throw.
+                  if (err instanceof VidlabClientError && err.kind === 'vidlab_transient') {
+                    console.warn(
+                      `[polish32-vidlab-variant] v${variantIndex} poll-wan ` +
+                        `c${sub.chunkIndex} transient (${err.status}): ${err.message} — ` +
+                        `treating as still-running, will re-poll`,
+                    );
+                    return safeInngestStepReturn({
+                      status: 'running' as const,
+                      url: null as string | null,
+                      errorMessage: null as string | null,
+                      errorCode: null as string | null,
+                      errorReason: null as string | null,
+                      errorRaw: null as string | null,
+                    });
+                  }
                   const message = err instanceof VidlabClientError ? err.message : String(err);
                   throw new Error(`poll-wan c${sub.chunkIndex}: ${message}`);
                 }
