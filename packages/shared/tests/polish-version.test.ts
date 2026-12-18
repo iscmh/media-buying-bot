@@ -22,7 +22,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // covered by the existing 28.\d+.\d+ arm above.
   });
 
-  it('is currently 31.0.56 (Polish-31 Muse inherent-mix sanitizer — new sanitizeMuseInherentMix strips brand words from sentences that ALSO contain money triggers before chunking (e.g. "$500 MasterCards" → "$500 cards"; "Walmart paid me" → "They paid me"); attacks the unsplittable brand+money-in-one-sentence pattern that 31.0.54\'s chunker alone couldn\'t handle; also fixed brand classifier regex to match plural brand forms like "MasterCards")', () => {
+  it('is currently 31.0.57 (Polish-31 Muse payout-claim sanitizer — new sanitizeMusePayoutClaims strips specific dollar amounts and "in the mail" phrases ($500 → "a nice reward"; "cards showed up in the mail" → "cards arrived") because Meta\'s filter recognizes the "I did a survey → specific cash arrived" pattern even after brand names are gone; third pass of defense alongside the brand sanitizer and chunk splitter)', () => {
     // The value MUST match packages/shared/src/polish-version.ts.
     // Bumping the constant without updating this pin fails CI —
     // that's the point: a version bump is a deliberate act, not
@@ -32,7 +32,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // 4-key BYOK wall (HeyGen + Nano Banana + Seedance + Google
     // Flow). Older pipelines stay on disk for rollback until PIVOT
     // 4 flips the generate-form default + hides their cards.
-    expect(POLISH_VERSION).toBe('31.0.56');
+    expect(POLISH_VERSION).toBe('31.0.57');
   });
 
   it('POLISH_RELEASE_NAME is a non-empty human-readable slug', () => {

@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import {
   chunkScriptMuseSafe,
   sanitizeMuseInherentMix,
+  sanitizeMusePayoutClaims,
 } from '../src/functions/generate-polish32-vidlab-variant';
 
 const BRAND_WORDS = ['walmart', 'target', 'amazon', 'mastercard', 'visa', 'apple'];
@@ -152,5 +153,50 @@ describe('sanitizeMuseInherentMix — strip brand words from mixed sentences', (
   it('is a no-op for scripts with no triggers at all', () => {
     const script = 'My wife is cool. I love her. We went to the park.';
     expect(sanitizeMuseInherentMix(script)).toBe(script);
+  });
+});
+
+describe('sanitizeMusePayoutClaims — strip specific dollar amounts + mail-arrival phrases', () => {
+  it('strips $500 and keeps the sentence narrative', () => {
+    const out = sanitizeMusePayoutClaims('Card showed up three days later. $500.');
+    expect(out).not.toContain('$500');
+    expect(out).toContain('a nice reward');
+  });
+
+  it('strips $1,000 comma-grouped amounts', () => {
+    const out = sanitizeMusePayoutClaims('I got $1,000 from them.');
+    expect(out).not.toContain('$1,000');
+    expect(out).toContain('a nice reward');
+  });
+
+  it('strips $5k style shortcut', () => {
+    const out = sanitizeMusePayoutClaims('Making $5k a week!');
+    expect(out).not.toContain('$5k');
+    expect(out).toContain('a good amount');
+  });
+
+  it('strips spelled-out hundreds', () => {
+    const out = sanitizeMusePayoutClaims('He said he gets five hundred dollars.');
+    expect(out).not.toContain('five hundred dollars');
+    expect(out).toContain('a nice reward');
+  });
+
+  it('removes "in the mail" framing', () => {
+    const out = sanitizeMusePayoutClaims('A card showed up in the mail three days later.');
+    expect(out).not.toMatch(/in the mail/i);
+  });
+
+  it('handles the user 2026-12-18 full-script survey-rewards pattern', () => {
+    const script =
+      "He said he's been getting $500 prepaid cards in the mail. Multiple ones. Card showed up three days later. $500.";
+    const out = sanitizeMusePayoutClaims(script);
+    expect(out).not.toContain('$500');
+    expect(out).not.toMatch(/in the mail/i);
+    expect(out).toContain('a nice reward');
+  });
+
+  it('is a no-op for scripts with no money triggers', () => {
+    const script = 'My wife is cool. I love her. We went to the park.';
+    expect(sanitizeMusePayoutClaims(script)).toBe(script);
   });
 });
