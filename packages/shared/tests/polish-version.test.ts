@@ -22,7 +22,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // covered by the existing 28.\d+.\d+ arm above.
   });
 
-  it("is currently 31.0.51 (Polish-31 Muse Video 2 integration via VidLab — Meta's Dec 2026 SOTA model, #1 on Arena text-to-video, 30s max per clip at 720p with native synced audio and voice matching from audios[]; chunked 75-word parallel clips + ffmpeg concat + silence-strip; new default; no new client needed since VidLab already proxies it via POST /v1/generations with model=muse-video-2)", () => {
+  it('is currently 31.0.52 (Polish-31 Muse Video 2 standard tier — drop audios[] from submit, skip vidlab-audio-1 voice-ref step for muse-video-2; keeps clip on $0.03/s standard tier instead of $0.08/s extended; drops per-60s cost from ~$5 → ~$1.89; Muse synthesizes its own voice from the prompt dialogue which the user confirmed is still good quality)', () => {
     // The value MUST match packages/shared/src/polish-version.ts.
     // Bumping the constant without updating this pin fails CI —
     // that's the point: a version bump is a deliberate act, not
@@ -32,7 +32,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // 4-key BYOK wall (HeyGen + Nano Banana + Seedance + Google
     // Flow). Older pipelines stay on disk for rollback until PIVOT
     // 4 flips the generate-form default + hides their cards.
-    expect(POLISH_VERSION).toBe('31.0.51');
+    expect(POLISH_VERSION).toBe('31.0.52');
   });
 
   it('POLISH_RELEASE_NAME is a non-empty human-readable slug', () => {

@@ -621,8 +621,13 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
         modelChoice === 'creator-ugc' ||
         modelChoice === 'vidlab-video-flash' ||
         modelChoice === 'topview-avatar4' ||
-        modelChoice === 'topview-avatar4-fast' ||
-        modelChoice === 'muse-video-2'
+        modelChoice === 'topview-avatar4-fast'
+        // Muse Video 2 intentionally SKIPPED here — passing audios[] on
+        // Muse bumps the clip from $0.03/sec standard to $0.08/sec
+        // extended tier (2.7× cost). Muse synthesizes its own voice from
+        // the prompt dialogue + persona image, which is still high
+        // quality (#1 Arena ranking). Skipping the vidlab-audio-1 step
+        // saves ~$3 per 60s variant.
       ) {
         // Generate ~10s of flat-delivery audio via vidlab-audio-1. Pass as
         // `input.audio` to every vidlab-video-flash clip below. Per
@@ -1531,7 +1536,11 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
         // ranking on talking-head quality.
         const MUSE_CLIP_SEC = 30;
         const MUSE_WORDS_PER_CHUNK = 75; // ~2.5 wps × 30s
-        const MUSE_PER_CLIP_MAX_COST = 2.6; // $0.08/s × 30s × 1.08 headroom
+        // $0.03/s × 30s = $0.90/clip. $1.00 ceiling = 11% headroom.
+        // Standard tier — no audios[] so we never fall through to the
+        // $0.08/s extended tier (which would quote $2.40/clip and burn
+        // 2.7× the budget).
+        const MUSE_PER_CLIP_MAX_COST = 1.0;
         const MUSE_ASPECT: '9:16' | '16:9' = aspectRatio === '16:9' ? '16:9' : '9:16';
 
         // Step 3: chunk the script into ~30s clips.
@@ -1567,11 +1576,14 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
                   aspect_ratio: MUSE_ASPECT,
                   duration: MUSE_CLIP_SEC,
                   // Persona first frame as reference (@Image 1 in prompt).
-                  // image_mode: 'reference' is auto when we also send audios[].
+                  // Using reference mode so the model treats the image
+                  // as persona guidance across the whole clip, not just
+                  // the opening frame.
                   images: [startFrameUrl],
                   image_mode: 'reference',
-                  // Voice reference for lineage — bumps to extended tier.
-                  ...(voiceReferenceUrl ? { audios: [voiceReferenceUrl] } : {}),
+                  // NO audios[] — standard tier $0.03/s. Muse synthesizes
+                  // its own voice from the prompt dialogue + persona
+                  // image. Trade persona-voice lineage for 2.7× cheaper.
                 },
                 maxCostUsd: MUSE_PER_CLIP_MAX_COST,
                 generationJobId: jobId,
@@ -1916,12 +1928,11 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
         const estSec = Math.min(120, Math.max(10, entry.script.split(/\s+/).length * 0.4));
         variantCost = startFrameCostUsd + (voiceReferenceUrl ? 0.07 : 0) + estSec * 0.01058;
       } else if (modelChoice === 'muse-video-2') {
-        // Muse Video 2 on VidLab: $0.03/s standard, $0.08/s extended
-        // (triggered by sending voice-ref audio). 30s fixed per chunk.
-        // googleClipCount reused as the Muse chunk count.
-        const perSec = voiceReferenceUrl ? 0.08 : 0.03;
-        variantCost =
-          startFrameCostUsd + (voiceReferenceUrl ? 0.07 : 0) + googleClipCount * 30 * perSec;
+        // Muse Video 2 on VidLab: $0.03/s standard tier (text + 1 first
+        // frame, no audios[]). 30s fixed per chunk. googleClipCount
+        // reused as the Muse chunk count. 60s ad = 2 × 30s × $0.03 =
+        // $1.80 + $0.09 image = ~$1.89 per variant.
+        variantCost = startFrameCostUsd + googleClipCount * 30 * 0.03;
       } else {
         const cfg = GOOGLE_MODEL_CONFIG[modelChoice]!;
         variantCost = startFrameCostUsd + googleClipCount * cfg.clipSec * cfg.pricePerSec;

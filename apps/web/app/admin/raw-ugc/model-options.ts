@@ -28,7 +28,7 @@ export const UGC_MODEL_OPTIONS: Array<{
     value: 'muse-video-2',
     label: 'Meta Muse Video 2 via VidLab (NEW default — SOTA)',
     description:
-      '~$4.96 per 60s with voice-ref ($0.08/sec extended tier × 60s + voice-ref + image) or ~$1.89 without voice-ref ($0.03/sec standard). 30s max per clip at 720p with native synced audio. Meta\'s Dec 2026 model — #1 on Arena text-to-video leaderboard, called "the most natural model for a person speaking to a phone camera." Script embedded in prompt (@Image 1 references persona start-frame). Voice matching from vidlab-audio-1 voice-ref clip. Chunked at ~75 words / 30s each + ffmpeg trim-end 0.5s + silence-strip @ 1.2s.',
+      '~$1.89 per 60s ($0.03/sec standard tier × 60s + $0.09 image). 30s max per clip at 720p with native synced audio. Meta\'s Dec 2026 model — #1 on Arena text-to-video leaderboard, called "the most natural model for a person speaking to a phone camera." Script embedded in prompt (@Image 1 references persona start-frame); Muse synthesizes its own voice from the prompt dialogue. Chunked at ~75 words / 30s each + ffmpeg trim-end 0.5s + silence-strip @ 1.2s.',
   },
   {
     value: 'topview-avatar4',
