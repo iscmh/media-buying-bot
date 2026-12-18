@@ -1766,32 +1766,20 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
 
         // Step 3: chunk the script into ~30s clips.
         const chunks = await guardedStepRun(step, `chunk-muse-${stepSuffix}`, async () => {
-          // THREE-pass content-policy defense for Meta's Muse filter.
-          // Each pass attacks a different content-policy failure mode
-          // we observed on survey-rewards / bizopp scripts:
-          //   1. sanitizeMusePayoutClaims (31.0.57) — strips specific
-          //      dollar amounts ("$500" → "a nice reward") and softens
-          //      "showed up in the mail" phrases. Attacks the "I did a
-          //      survey → specific cash amount arrived" pattern Meta's
-          //      filter learned from its own ad library. Without
-          //      specific amounts, the deceptive-endorsement classifier
-          //      has much less signal.
-          //   2. sanitizeMuseInherentMix (31.0.56) — strips brand words
-          //      from sentences that ALSO have money triggers (e.g.
-          //      "Walmart paid me" → "They paid me"). Attacks the
-          //      unsplittable brand+money-in-one-sentence case.
-          //   3. chunkScriptMuseSafe (31.0.54) — splits remaining
-          //      brand-only and money-only sentences into separate
-          //      clips so no single clip shows Meta the full pattern.
-          const afterPayouts = sanitizeMusePayoutClaims(entry.script);
-          const sanitizedScript = sanitizeMuseInherentMix(afterPayouts);
-          if (sanitizedScript !== entry.script) {
-            console.log(
-              `[polish32-vidlab-variant] v${variantIndex} muse sanitizers ` +
-                `rewrote script (${entry.script.length}→${sanitizedScript.length} chars)`,
-            );
-          }
-          const split = chunkScriptMuseSafe(sanitizedScript, MUSE_WORDS_PER_CHUNK);
+          // Polish-31.0.58: KEEP SCRIPT 1:1 per user directive. The
+          // 31.0.56 brand-strip and 31.0.57 payout-claim sanitizers
+          // were rewriting the script — user wants the verbatim text
+          // preserved. Only the chunker (which Corp specifically asked
+          // for) runs now. It splits brand-only sentences away from
+          // money-only sentences across clip boundaries, so each clip
+          // only shows Meta half the "fake endorsement" pattern.
+          //
+          // Trade-off accepted: sentences that are INHERENTLY mixed
+          // ("$500 MasterCards", "Walmart paid me") still live in a
+          // single clip and may fail Meta's filter. The sanitizers
+          // remain exported for test coverage + opt-in use later if
+          // the verbatim stance changes.
+          const split = chunkScriptMuseSafe(entry.script, MUSE_WORDS_PER_CHUNK);
           if (split.length === 0) {
             throw new Error(`variant ${variantIndex} script empty after chunking`);
           }
