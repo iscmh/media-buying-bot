@@ -125,7 +125,7 @@ export async function submitRawUgcAction(input: SubmitRawUgcInput): Promise<Subm
     };
   }
 
-  const modelChoice: UgcModelChoice = input.modelChoice ?? 'topview-avatar4';
+  const modelChoice: UgcModelChoice = input.modelChoice ?? 'muse-video-2';
 
   // ───── Insert a generation_jobs row for the Inngest worker to drive ─────
   const db = getDb();

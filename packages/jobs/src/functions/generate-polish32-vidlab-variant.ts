@@ -110,11 +110,15 @@ export type UgcModelChoice =
   | 'veo-3.1-lite'
   | 'gemini-omni-1.1-flash'
   | 'gemini-omni-1.2-flash'
-  // Polish-31.0.45: TopView Avatar 4 alt — one-shot 120s talking-head
-  // via api.topview.ai, no chunking / no ffmpeg concat / no silence-
-  // strip needed since the model natively produces a full-length clip.
+  // Polish-31.0.45: TopView Avatar 4 (requires paid sk- tier, broken
+  // on user's pf_ Platform key).
   | 'topview-avatar4'
-  | 'topview-avatar4-fast';
+  | 'topview-avatar4-fast'
+  // Polish-31.0.51: Meta Muse Video 2 via VidLab. New SOTA UGC model
+  // (#1 on Arena text-to-video leaderboard at Dec 2026 launch). 30s
+  // per clip, 720p, native synced audio, voice matching from audios[].
+  // $0.03/sec standard, $0.08/sec with voice-ref (extended refs tier).
+  | 'muse-video-2';
 
 export interface Polish32VidlabVariantEventPayload {
   jobId: string;
@@ -412,6 +416,40 @@ function buildVoiceReferencePrompt(persona: Polish28VariationEntry['persona']): 
   );
 }
 
+/**
+ * Prompt for Meta Muse Video 2 via VidLab. Muse's prompt field (up to
+ * 20k chars) handles both the scene directive AND the dialogue in one
+ * blob. Refer to the start-frame image as `@Image 1` (Muse's canonical
+ * slot syntax), quote the verbatim script, and front-load anti-sigh
+ * delivery directives since prompt-attention is strongest at the top.
+ *
+ * Muse Video 2 is the #1 ranked text-to-video model on Arena as of
+ * Dec 2026 launch with specific praise for "person speaking to a phone
+ * camera." Native synced audio, so no separate TTS step.
+ */
+function buildMuseVideoPrompt(
+  persona: Polish28VariationEntry['persona'],
+  chunkText: string,
+): string {
+  return [
+    `## THE SHOT`,
+    ``,
+    `A static locked-off selfie-camera talking-head of the EXACT person shown in @Image 1 — a ${persona.age_range} ${persona.ethnicity} ${persona.gender}, ${persona.look}. They hold their phone at arm's length, frame fixed on their face for the entire clip. No zooms, no camera movement, no cutaways, no scene changes, no B-roll inserts, no text overlays. Natural indoor lighting, amateur phone-camera look, 9:16 vertical.`,
+    ``,
+    `## THE DELIVERY`,
+    ``,
+    `LOW-KEY, deadpan, matter-of-fact — a tired friend casually recording a voice memo between errands, NOT a commercial actor performing. Chill casual UGC voice. Relaxed conversational pace. No dramatic sighs, no audible exhales for effect, no gasps before lines, no long dramatic pauses, no stretched vowels, no rising pitch for emphasis, no awkward hesitations. The voice stays even and casual the entire time, with natural human warmth and intonation but zero theatricality.`,
+    ``,
+    `## WHAT THEY SAY`,
+    ``,
+    `They say exactly these words, in the deadpan casual voice described above, continuously without dramatic beats:`,
+    ``,
+    `"${chunkText}"`,
+    ``,
+    `No filler words added ("so...", "okay...", "y'know?"), no laughter, no "oh my god", no skipping. Just the script said naturally like a real person talking to a friend.`,
+  ].join('\n');
+}
+
 function personaToImagePrompt(persona: Polish28VariationEntry['persona']): string {
   // Translate our persona spec into the kind of plain-English scene
   // ugc-image-1 expects. 31.0.43: since direct Talking Video mode on
@@ -476,10 +514,11 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
     const isVidlabDirect = modelChoice === 'vidlab-video-flash';
     const isCreatorUgc = modelChoice === 'creator-ugc';
     const isTopview = modelChoice === 'topview-avatar4' || modelChoice === 'topview-avatar4-fast';
-    if (!isGoogleModel && !isVidlabDirect && !isCreatorUgc && !isTopview) {
+    const isMuseVideo2 = modelChoice === 'muse-video-2';
+    if (!isGoogleModel && !isVidlabDirect && !isCreatorUgc && !isTopview && !isMuseVideo2) {
       throw new Error(
         `variant ${variantIndex} unknown modelChoice: ${JSON.stringify(modelChoice)}. ` +
-          `Valid: vidlab-video-flash, topview-avatar4, topview-avatar4-fast, ` +
+          `Valid: muse-video-2, vidlab-video-flash, topview-avatar4, topview-avatar4-fast, ` +
           `veo-3.1-fast, gemini-omni-1.1-flash, gemini-omni-1.2-flash, creator-ugc.`,
       );
     }
@@ -582,7 +621,8 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
         modelChoice === 'creator-ugc' ||
         modelChoice === 'vidlab-video-flash' ||
         modelChoice === 'topview-avatar4' ||
-        modelChoice === 'topview-avatar4-fast'
+        modelChoice === 'topview-avatar4-fast' ||
+        modelChoice === 'muse-video-2'
       ) {
         // Generate ~10s of flat-delivery audio via vidlab-audio-1. Pass as
         // `input.audio` to every vidlab-video-flash clip below. Per
@@ -1461,6 +1501,201 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
         // a diagnostic field; set to 1 (single-shot) for TopView.
         googleClipCount = 1;
         void topviewCostCredit;
+      } else if (modelChoice === 'muse-video-2') {
+        // ═════════════════════════════════════════════════════════════════
+        // Meta Muse Video 2 branch via VidLab (Polish-31.0.51)
+        // ═════════════════════════════════════════════════════════════════
+        //
+        // Dec 2026 SOTA model (#1 Arena text-to-video). 30s max per clip
+        // at 720p with native synced audio. Takes `prompt` (up to 20k
+        // chars, embeds script as dialogue), `images` (persona first
+        // frame OR up to 20 refs), `audios` (up to 5 voice refs for
+        // voice matching), `duration` (4-30s), `aspect_ratio` (9:16 for
+        // Meta placements).
+        //
+        // Pricing on VidLab: $0.03/s standard (text + 1 first frame or
+        // up to 10 ref images) → $0.08/s extended (uploaded audio OR
+        // 11-20 images). We pass the voice-ref audio → extended tier.
+        //   60s ad (2 × 30s clips): 60 × $0.08 = $4.80 + $0.09 image +
+        //   $0.07 voice-ref = ~$4.96 per variant with voice lineage
+        //   OR $1.89 per variant without voice-ref (standard tier).
+        //
+        // We default to WITH voice-ref because persona lineage from the
+        // winning ad is the whole point. $0.03/s standard tier is on the
+        // table for a future "cheap mode" toggle.
+        //
+        // Script embedding strategy: the prompt uses @Image 1 to reference
+        // the persona + a QUOTED verbatim script block. Muse's prompt-to-
+        // speech is prompt-based (not a dedicated text field) so it MAY
+        // paraphrase slightly. Trade-off accepted given the model's #1
+        // ranking on talking-head quality.
+        const MUSE_CLIP_SEC = 30;
+        const MUSE_WORDS_PER_CHUNK = 75; // ~2.5 wps × 30s
+        const MUSE_PER_CLIP_MAX_COST = 2.6; // $0.08/s × 30s × 1.08 headroom
+        const MUSE_ASPECT: '9:16' | '16:9' = aspectRatio === '16:9' ? '16:9' : '9:16';
+
+        // Step 3: chunk the script into ~30s clips.
+        const chunks = await guardedStepRun(step, `chunk-muse-${stepSuffix}`, async () => {
+          const split = chunkScriptByWords(entry.script, MUSE_WORDS_PER_CHUNK);
+          if (split.length === 0) {
+            throw new Error(`variant ${variantIndex} script empty after chunking`);
+          }
+          return safeInngestStepReturn({ chunks: split, count: split.length });
+        });
+        googleClipCount = chunks.count;
+        console.log(
+          `[polish32-vidlab-variant] v${variantIndex} muse-video-2 chunked into ` +
+            `${chunks.count} × ${MUSE_CLIP_SEC}s clips (${MUSE_WORDS_PER_CHUNK} words max each)`,
+        );
+
+        // Step 4: Submit all chunks in parallel.
+        const clipSubmits: Array<{ chunkIndex: number; generationId: string }> = [];
+        for (let ci = 0; ci < chunks.chunks.length; ci++) {
+          const chunkText = chunks.chunks[ci]!;
+          const sub = await guardedStepRun(step, `submit-muse-${stepSuffix}-c${ci}`, async () => {
+            const apiKey = resolveVidlabApiKey();
+            try {
+              const { generation } = await submitVidlabGeneration({
+                userId,
+                apiKey,
+                model: 'muse-video-2',
+                input: {
+                  // Full UGC directive with @Image 1 referencing the
+                  // persona + verbatim script block inside quotes.
+                  prompt: buildMuseVideoPrompt(entry.persona, chunkText),
+                  resolution: '720p',
+                  aspect_ratio: MUSE_ASPECT,
+                  duration: MUSE_CLIP_SEC,
+                  // Persona first frame as reference (@Image 1 in prompt).
+                  // image_mode: 'reference' is auto when we also send audios[].
+                  images: [startFrameUrl],
+                  image_mode: 'reference',
+                  // Voice reference for lineage — bumps to extended tier.
+                  ...(voiceReferenceUrl ? { audios: [voiceReferenceUrl] } : {}),
+                },
+                maxCostUsd: MUSE_PER_CLIP_MAX_COST,
+                generationJobId: jobId,
+              });
+              return safeInngestStepReturn({
+                chunkIndex: ci,
+                generationId: generation.id,
+              });
+            } catch (err) {
+              const message = err instanceof VidlabClientError ? err.message : String(err);
+              throw new Error(`submit-muse c${ci}: ${message}`);
+            }
+          });
+          clipSubmits.push(sub);
+        }
+
+        // Step 5a: Poll each clip until succeeded.
+        const clipVideoUrls: string[] = new Array(clipSubmits.length);
+        for (const sub of clipSubmits) {
+          let finalUrl: string | null = null;
+          for (let attempt = 0; attempt < CLIP_POLL_MAX_ATTEMPTS; attempt++) {
+            const pollResult = await guardedStepRun(
+              step,
+              `poll-muse-${stepSuffix}-c${sub.chunkIndex}-${attempt}`,
+              async () => {
+                const apiKey = resolveVidlabApiKey();
+                try {
+                  const gen = await pollVidlabGeneration({
+                    userId,
+                    apiKey,
+                    generationId: sub.generationId,
+                    waitSeconds: CLIP_POLL_WAIT_SECONDS,
+                    generationJobId: jobId,
+                  });
+                  return safeInngestStepReturn({
+                    status: gen.status,
+                    url: gen.outputs?.[0]?.url ?? null,
+                    errorMessage: gen.error?.message ?? null,
+                    errorCode: gen.error?.code ?? null,
+                  });
+                } catch (err) {
+                  const message = err instanceof VidlabClientError ? err.message : String(err);
+                  throw new Error(`poll-muse c${sub.chunkIndex}: ${message}`);
+                }
+              },
+            );
+            if (pollResult.status === 'failed') {
+              throw new Error(
+                `variant ${variantIndex} muse-video-2 clip ${sub.chunkIndex} failed: ` +
+                  `${pollResult.errorMessage ?? pollResult.errorCode ?? 'unknown'}`,
+              );
+            }
+            if (pollResult.status === 'succeeded') {
+              if (!pollResult.url) {
+                throw new Error(
+                  `variant ${variantIndex} muse-video-2 clip ${sub.chunkIndex} succeeded but no url`,
+                );
+              }
+              finalUrl = pollResult.url;
+              break;
+            }
+          }
+          if (!finalUrl) {
+            throw new Error(
+              `variant ${variantIndex} muse-video-2 clip ${sub.chunkIndex} did not finish within ` +
+                `${CLIP_POLL_MAX_ATTEMPTS} × ${CLIP_POLL_WAIT_SECONDS}s`,
+            );
+          }
+          clipVideoUrls[sub.chunkIndex] = finalUrl;
+        }
+
+        // Step 5b: Download + concat + silence-strip + upload.
+        // Single-clip path skips ffmpeg concat entirely.
+        uploaded = await guardedStepRun(step, `muse-concat-upload-${stepSuffix}`, async () => {
+          const bufs: Array<{
+            buffer: Buffer;
+            trimEnd?: number;
+            inputDurationSeconds?: number;
+          }> = [];
+          for (let i = 0; i < clipVideoUrls.length; i++) {
+            const url = clipVideoUrls[i]!;
+            const res = await fetch(url);
+            if (!res.ok) {
+              throw new Error(`Download muse clip ${i} failed: HTTP ${res.status}`);
+            }
+            const buffer = Buffer.from(await res.arrayBuffer());
+            // Trim 0.5s off interior clip boundaries to hide the seam;
+            // keep first clip's start + last clip's end intact.
+            const isLast = i === clipVideoUrls.length - 1;
+            bufs.push({
+              buffer,
+              ...(isLast ? {} : { trimEnd: 0.5, inputDurationSeconds: MUSE_CLIP_SEC }),
+            });
+          }
+          const concat = await trimAndConcatVideos(bufs);
+          if (!concat.wasConcatenated && bufs.length > 1) {
+            throw new Error(
+              `Local ffmpeg concat failed: ${concat.error ?? 'unknown'} (${bufs.length} clips)`,
+            );
+          }
+          // Light silence-strip at 1.2s / -30dB — only catches long
+          // dramatic silences, preserves natural comma rhythm.
+          const stripped = await removeSilencesFromMp4(concat.buffer, {
+            minSilenceSec: 1.2,
+            thresholdDb: -30,
+          });
+          if (stripped.wasProcessed) {
+            console.log(
+              `[polish32-vidlab-variant] v${variantIndex} muse silence-strip removed ` +
+                `${stripped.numCuts} gaps totaling ${stripped.silencesRemovedMs}ms`,
+            );
+          }
+          const r = await uploadGeneratedVideoFromBuffer({
+            userId,
+            jobId,
+            buffer: stripped.buffer,
+            filename: `polish32-var${variantIndex}-muse-video-2`,
+          });
+          return safeInngestStepReturn({
+            path: r.path,
+            publicUrl: r.publicUrl,
+            sizeBytes: r.sizeBytes,
+          });
+        });
       } else {
         // ═════════════════════════════════════════════════════════════════
         // Google-model branch (Veo 3.1 Fast / Gemini Omni 1.2 / Omni 1.1)
@@ -1680,6 +1915,13 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
         // avatar4Fast @ $0.01058/sec on Business annual ($0.64 per 60s).
         const estSec = Math.min(120, Math.max(10, entry.script.split(/\s+/).length * 0.4));
         variantCost = startFrameCostUsd + (voiceReferenceUrl ? 0.07 : 0) + estSec * 0.01058;
+      } else if (modelChoice === 'muse-video-2') {
+        // Muse Video 2 on VidLab: $0.03/s standard, $0.08/s extended
+        // (triggered by sending voice-ref audio). 30s fixed per chunk.
+        // googleClipCount reused as the Muse chunk count.
+        const perSec = voiceReferenceUrl ? 0.08 : 0.03;
+        variantCost =
+          startFrameCostUsd + (voiceReferenceUrl ? 0.07 : 0) + googleClipCount * 30 * perSec;
       } else {
         const cfg = GOOGLE_MODEL_CONFIG[modelChoice]!;
         variantCost = startFrameCostUsd + googleClipCount * cfg.clipSec * cfg.pricePerSec;

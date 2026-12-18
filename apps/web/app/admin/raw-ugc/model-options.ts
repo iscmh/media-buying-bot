@@ -10,6 +10,7 @@
  */
 
 export type UgcModelChoice =
+  | 'muse-video-2'
   | 'vidlab-video-flash'
   | 'creator-ugc'
   | 'veo-3.1-fast'
@@ -24,16 +25,22 @@ export const UGC_MODEL_OPTIONS: Array<{
   description: string;
 }> = [
   {
-    value: 'topview-avatar4',
-    label: 'TopView Avatar 4 (NEW — test this first)',
+    value: 'muse-video-2',
+    label: 'Meta Muse Video 2 via VidLab (NEW default — SOTA)',
     description:
-      '~$1.06 per 60s on Business annual ($0.0176/sec). One-shot 120s talking-head — no chunking, no concat, no trim-end. Persona image + cloned voice + verbatim script in a single API call. Light silence-strip @ 1.2s post-pass. Alternative to VidLab 1.5 after /v1/system-runs got paused.',
+      '~$4.96 per 60s with voice-ref ($0.08/sec extended tier × 60s + voice-ref + image) or ~$1.89 without voice-ref ($0.03/sec standard). 30s max per clip at 720p with native synced audio. Meta\'s Dec 2026 model — #1 on Arena text-to-video leaderboard, called "the most natural model for a person speaking to a phone camera." Script embedded in prompt (@Image 1 references persona start-frame). Voice matching from vidlab-audio-1 voice-ref clip. Chunked at ~75 words / 30s each + ffmpeg trim-end 0.5s + silence-strip @ 1.2s.',
+  },
+  {
+    value: 'topview-avatar4',
+    label: 'TopView Avatar 4 (requires paid sk- key, broken on pf_ keys)',
+    description:
+      '~$1.06 per 60s on Business annual. One-shot 120s talking-head. BLOCKED on free-tier pf_ keys — needs upgrading to the legacy API tier. Prefer Muse Video 2 unless you have an sk- key.',
   },
   {
     value: 'topview-avatar4-fast',
-    label: 'TopView Avatar 4 Fast (cheapest viable)',
+    label: 'TopView Avatar 4 Fast (requires paid sk- key)',
     description:
-      '~$0.64 per 60s on Business annual ($0.01058/sec). Same one-shot flow as Avatar 4 but on the cheaper Fast model — expect lower lipsync quality. Try this if Avatar 4 quality is overkill.',
+      '~$0.64 per 60s on Business annual. Same one-shot flow as Avatar 4 but on the cheaper Fast model. Same pf_-key block. Prefer Muse Video 2.',
   },
   {
     value: 'vidlab-video-flash',

@@ -22,7 +22,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // covered by the existing 28.\d+.\d+ arm above.
   });
 
-  it("is currently 31.0.50 (Polish-31 TopView Platform API research shelf — user's pf_ key points at platform-backend.topview.ai; research confirmed Platform's only Topview-provider model is topview-t1 text-to-video with NO photo-based talking-head avatar flow, so pf_ keys can't do our use case; built topview-platform-client.ts as a reference scaffold but NOT wired into the worker, which stays on the legacy sk-key avatar flow)", () => {
+  it("is currently 31.0.51 (Polish-31 Muse Video 2 integration via VidLab — Meta's Dec 2026 SOTA model, #1 on Arena text-to-video, 30s max per clip at 720p with native synced audio and voice matching from audios[]; chunked 75-word parallel clips + ffmpeg concat + silence-strip; new default; no new client needed since VidLab already proxies it via POST /v1/generations with model=muse-video-2)", () => {
     // The value MUST match packages/shared/src/polish-version.ts.
     // Bumping the constant without updating this pin fails CI —
     // that's the point: a version bump is a deliberate act, not
@@ -32,7 +32,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // 4-key BYOK wall (HeyGen + Nano Banana + Seedance + Google
     // Flow). Older pipelines stay on disk for rollback until PIVOT
     // 4 flips the generate-form default + hides their cards.
-    expect(POLISH_VERSION).toBe('31.0.50');
+    expect(POLISH_VERSION).toBe('31.0.51');
   });
 
   it('POLISH_RELEASE_NAME is a non-empty human-readable slug', () => {
