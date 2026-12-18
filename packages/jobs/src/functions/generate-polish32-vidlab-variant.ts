@@ -47,7 +47,7 @@ import {
   type VidlabSystemRun,
   // Polish-31.0.45: TopView alt chain
   resolveTopviewApiKey,
-  topviewUidFor,
+  resolveTopviewUid,
   uploadTopviewFileFromUrl,
   submitTopviewVoiceClone,
   queryTopviewVoiceClone,
@@ -1197,7 +1197,9 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
         const TOPVIEW_POLL_INTERVAL_SECONDS = 15;
         const TOPVIEW_VOICE_CLONE_POLL_MAX = 20; // 20 × 10s = 3.3min
         const TOPVIEW_VOICE_CLONE_INTERVAL_SECONDS = 10;
-        const uid = topviewUidFor(userId);
+        // Per TopView docs, Topview-Uid is the account owner's UID from
+        // their dashboard — not a per-tenant made-up id. Read from env.
+        const uid = resolveTopviewUid();
 
         // ───── Step 3 (topview): Upload start-frame image ─────
         const startFrameUpload = await guardedStepRun(

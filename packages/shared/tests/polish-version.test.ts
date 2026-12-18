@@ -22,7 +22,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // covered by the existing 28.\d+.\d+ arm above.
   });
 
-  it('is currently 31.0.45 (Polish-31 TopView Avatar 4 integration — new default UGC backend, one-shot 120s talking-head via api.topview.ai/v1, upload image → clone voice → submit photo_avatar → poll → silence-strip → upload; no chunking/concat/trim-end; ~$1.06 per 60s on Business annual)', () => {
+  it('is currently 31.0.46 (Polish-31 TopView auth fixes — TOPVIEW_UID env var now required (real account UID from their dashboard, not a made-up tenant id, which was causing HTTP 401 on file upload); endpoints renamed photo_avatar → video_avatar per current TopView docs)', () => {
     // The value MUST match packages/shared/src/polish-version.ts.
     // Bumping the constant without updating this pin fails CI —
     // that's the point: a version bump is a deliberate act, not
@@ -32,7 +32,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // 4-key BYOK wall (HeyGen + Nano Banana + Seedance + Google
     // Flow). Older pipelines stay on disk for rollback until PIVOT
     // 4 flips the generate-form default + hides their cards.
-    expect(POLISH_VERSION).toBe('31.0.45');
+    expect(POLISH_VERSION).toBe('31.0.46');
   });
 
   it('POLISH_RELEASE_NAME is a non-empty human-readable slug', () => {

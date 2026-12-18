@@ -727,6 +727,7 @@ export {
   submitTopviewPhotoAvatar,
   queryTopviewPhotoAvatar,
   resolveTopviewApiKey,
+  resolveTopviewUid,
   topviewUidFor,
   type TopviewTaskStatus,
   type TopviewPhotoAvatarTask,

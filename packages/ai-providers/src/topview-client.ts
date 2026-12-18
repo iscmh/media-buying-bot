@@ -10,8 +10,8 @@
  *
  * ## Submit → poll → download
  *
- *   POST /v1/photo_avatar/task/submit        → { data: { taskId } }
- *   GET  /v1/photo_avatar/task/query?taskId  → { data: { status, videoUrl, costCredit, ... } }
+ *   POST /v1/video_avatar/task/submit        → { data: { taskId } }
+ *   GET  /v1/video_avatar/task/query?taskId  → { data: { status, videoUrl, costCredit, ... } }
  *   GET  (download videoUrl directly)
  *
  * Status enum: 1 = queued, 2 = running, 3 = succeeded, 4 = failed.
@@ -437,7 +437,7 @@ export async function submitTopviewPhotoAvatar(
   const result = await callProvider<TopviewEnvelope<{ taskId: string }>>({
     userId: input.userId,
     provider: 'topview',
-    url: `${TOPVIEW_BASE_URL}/photo_avatar/task/submit`,
+    url: `${TOPVIEW_BASE_URL}/video_avatar/task/submit`,
     method: 'POST',
     headers: authHeaders(input.apiKey, input.uid),
     body,
@@ -463,7 +463,7 @@ export async function queryTopviewPhotoAvatar(input: {
   taskId: string;
   generationJobId?: string;
 }): Promise<TopviewPhotoAvatarTask> {
-  const url = `${TOPVIEW_BASE_URL}/photo_avatar/task/query?taskId=${encodeURIComponent(input.taskId)}`;
+  const url = `${TOPVIEW_BASE_URL}/video_avatar/task/query?taskId=${encodeURIComponent(input.taskId)}`;
   const result = await callProvider<TopviewEnvelope<TopviewPhotoAvatarTask>>({
     userId: input.userId,
     provider: 'topview',
@@ -498,10 +498,42 @@ export function resolveTopviewApiKey(): string {
 }
 
 /**
- * Stable per-tenant Topview-Uid. For admin raw-ugc we use a fixed admin
- * label; for multi-tenant SaaS variants we pass the tenant's userId.
- * TopView uses this to group tasks under logical sub-users on their side.
+ * Resolve the TopView UID from env. Per TopView's docs
+ * (https://docs.topview.ai/reference/authentication): "To access Topview's
+ * API and perform operations, you must authenticate and authorize your
+ * requests using the HTTP Topview-Uid header and Authentication header."
+ *
+ * The UID is NOT a tenant-id you make up — it's the account owner's UID
+ * shown on https://www.topview.ai/dashboard/home → top-right → API
+ * Settings. It pairs with the API key; one UID per TopView account.
+ *
+ * For single-account (admin raw-ugc) usage this is one env var. For
+ * multi-tenant later, tenants either share this account UID (we front
+ * our own metering) or each tenant brings its own TopView account under
+ * BYOK — that extension happens by replacing this reader with a per-
+ * tenant lookup.
+ *
+ * Polish-31.0.45 initial build had this as a made-up `mbb-${userId}`
+ * string — TopView rejected those with HTTP 401 on file upload.
  */
-export function topviewUidFor(tenantUserId: string): string {
-  return `mbb-${tenantUserId}`.slice(0, 64);
+export function resolveTopviewUid(): string {
+  const uid = process.env.TOPVIEW_UID;
+  if (!uid || uid.length < 1) {
+    throw new Error(
+      'TOPVIEW_UID env var is missing. Grab it from ' +
+        'https://www.topview.ai/dashboard/home → top-right account menu → ' +
+        'API Settings → "Topview Uid" (it sits next to your API Key). Add ' +
+        'both as Vercel env vars (TOPVIEW_API_KEY + TOPVIEW_UID) and redeploy.',
+    );
+  }
+  return uid;
+}
+
+/**
+ * @deprecated Use resolveTopviewUid() instead. Kept for one release while
+ * callers are migrated. The `tenantUserId` arg is ignored — TopView's UID
+ * is per-account, not per-tenant.
+ */
+export function topviewUidFor(_tenantUserId: string): string {
+  return resolveTopviewUid();
 }
