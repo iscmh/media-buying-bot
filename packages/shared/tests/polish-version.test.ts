@@ -22,7 +22,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // covered by the existing 28.\d+.\d+ arm above.
   });
 
-  it('is currently 31.0.60 (Polish-31 Wan 4 Preview via VidLab — Alibaba model, no Meta filter, permissive on survey-rewards/bizopp scripts that Muse blocks; 45s per clip at 720p for $0.05/sec = ~$4.59 per 60s ad; new default on the raw-ugc picker after multi-round Muse content-policy failures; existing VidLab client handles everything with just model=wan-4-preview)', () => {
+  it('is currently 31.0.61 (Polish-31 Wan 4 Preview longer poll ceiling — bumped from shared 10min default to 40min (40 × 60s) because preview capacity is limited and 45s @ 720p clips routinely take 15-30min during busy periods; also better timeout error message)', () => {
     // The value MUST match packages/shared/src/polish-version.ts.
     // Bumping the constant without updating this pin fails CI —
     // that's the point: a version bump is a deliberate act, not
@@ -32,7 +32,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // 4-key BYOK wall (HeyGen + Nano Banana + Seedance + Google
     // Flow). Older pipelines stay on disk for rollback until PIVOT
     // 4 flips the generate-form default + hides their cards.
-    expect(POLISH_VERSION).toBe('31.0.60');
+    expect(POLISH_VERSION).toBe('31.0.61');
   });
 
   it('POLISH_RELEASE_NAME is a non-empty human-readable slug', () => {

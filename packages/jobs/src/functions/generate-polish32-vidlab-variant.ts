@@ -2166,11 +2166,16 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
           clipSubmits.push(sub);
         }
 
-        // Step 5a: Poll each clip until succeeded.
+        // Step 5a: Poll each clip until succeeded. Wan is in preview
+        // with limited capacity ("Capacity is limited while in preview."
+        // per the model docs), so 45s clips at 720p can take 15-30 min
+        // to render during peak times. Give it 40 minutes of headroom
+        // instead of the 10-min default shared poll ceiling.
+        const WAN_POLL_MAX_ATTEMPTS = 40; // 40 × 60s = 40min total
         const clipVideoUrls: string[] = new Array(clipSubmits.length);
         for (const sub of clipSubmits) {
           let finalUrl: string | null = null;
-          for (let attempt = 0; attempt < CLIP_POLL_MAX_ATTEMPTS; attempt++) {
+          for (let attempt = 0; attempt < WAN_POLL_MAX_ATTEMPTS; attempt++) {
             const pollResult = await guardedStepRun(
               step,
               `poll-wan-${stepSuffix}-c${sub.chunkIndex}-${attempt}`,
@@ -2219,7 +2224,9 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
           if (!finalUrl) {
             throw new Error(
               `variant ${variantIndex} wan-4-preview clip ${sub.chunkIndex} did not finish within ` +
-                `${CLIP_POLL_MAX_ATTEMPTS} × ${CLIP_POLL_WAIT_SECONDS}s`,
+                `${WAN_POLL_MAX_ATTEMPTS} × ${CLIP_POLL_WAIT_SECONDS}s ` +
+                `(${Math.round((WAN_POLL_MAX_ATTEMPTS * CLIP_POLL_WAIT_SECONDS) / 60)} min). ` +
+                `Wan preview capacity may be saturated — retry or check status at vidlab.ai.`,
             );
           }
           clipVideoUrls[sub.chunkIndex] = finalUrl;
