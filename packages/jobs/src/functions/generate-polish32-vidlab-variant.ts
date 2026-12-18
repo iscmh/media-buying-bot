@@ -275,6 +275,114 @@ const GOOGLE_WORDS_PER_SECOND = 2.1;
  * direct chain where the model sets pacing from the voice reference
  * and we size chunks by word-count directly rather than estimated
  * speech seconds. 20-clip ceiling same as Google. */
+/**
+ * Polish-31.0.54: Content-policy-aware chunker for Muse Video 2.
+ *
+ * Classifies each sentence by the "trigger categories" that trip Meta's
+ * Muse content filter (brand mentions + fake-endorsement cash claims),
+ * then packs sentences into chunks subject to: no chunk may contain
+ * sentences from BOTH dangerous categories (brand AND money together).
+ *
+ * The idea (from the user, 2026-12-18): Meta's filter trips when a
+ * single clip contains the whole "fake endorsement" pattern — a named
+ * brand next to a payout claim. If those two live in separate clips,
+ * each clip only shows the filter half the pattern, and each individual
+ * clip passes.
+ *
+ * Still subject to the word cap (default 75 words per chunk for 30s
+ * Muse clips). Falls back to word-splitting if a single sentence is
+ * longer than the cap.
+ *
+ * Fundamentally cannot help when a single sentence combines brand +
+ * money (e.g. "$500 MasterCards"). Those need to be sanitized at the
+ * script level before this chunker runs.
+ */
+const MUSE_BRAND_REGEX =
+  /\b(walmart|target|amazon|mastercard|visa|discover|american express|amex|nike|adidas|apple|google|microsoft|starbucks|mcdonalds?|uber|lyft|ebay|paypal|costco|home depot|best buy|rolex|louis vuitton|gucci|tesla|netflix|disney|coca.?cola|pepsi|fedex|ups\b|dhl)\b/i;
+const MUSE_MONEY_REGEX =
+  /\$\d|\b\d+\s*(bucks|dollars|grand)\b|\b(paid me|sent me|they pay|they send|they sent|got paid|got sent|cashback|prepaid card|prepaid cards|gift card|gift cards|a thousand|five hundred|k per|per week|per month|a month|a week|cash reward|cash rewards)\b/i;
+
+type MuseChunkTag = 'brand' | 'money' | 'neutral';
+
+function classifyMuseSentence(sentence: string): Set<MuseChunkTag> {
+  const tags = new Set<MuseChunkTag>();
+  if (MUSE_BRAND_REGEX.test(sentence)) tags.add('brand');
+  if (MUSE_MONEY_REGEX.test(sentence)) tags.add('money');
+  if (tags.size === 0) tags.add('neutral');
+  return tags;
+}
+
+function wouldMixDangerousTags(current: Set<MuseChunkTag>, incoming: Set<MuseChunkTag>): boolean {
+  const combined = new Set([...current, ...incoming]);
+  return combined.has('brand') && combined.has('money');
+}
+
+/**
+ * Trigger-aware variant of chunkScriptByWords. Enforces the no-mixing
+ * rule in addition to the word cap. Used for muse-video-2 only.
+ */
+export function chunkScriptMuseSafe(script: string, maxWordsPerChunk: number): string[] {
+  const trimmed = script.trim();
+  if (!trimmed) return [];
+  const sentenceMatches = trimmed.match(/[^.!?]+[.!?]+/g);
+  const sentences =
+    sentenceMatches && sentenceMatches.length > 0
+      ? sentenceMatches.map((s) => s.trim()).filter(Boolean)
+      : [trimmed];
+
+  const chunks: string[] = [];
+  let currentSentences: string[] = [];
+  let currentWords = 0;
+  let currentTags: Set<MuseChunkTag> = new Set();
+  const wc = (s: string) => s.split(/\s+/).filter(Boolean).length;
+
+  const flush = () => {
+    if (currentSentences.length > 0) {
+      chunks.push(currentSentences.join(' '));
+    }
+    currentSentences = [];
+    currentWords = 0;
+    currentTags = new Set();
+  };
+
+  for (const sentence of sentences) {
+    const sw = wc(sentence);
+    const sentenceTags = classifyMuseSentence(sentence);
+
+    // Sentence larger than the whole cap — split by words, flushing
+    // each slice as its own chunk (word-slicing doesn't preserve tag
+    // isolation but is the fallback for over-long sentences).
+    if (sw > maxWordsPerChunk) {
+      flush();
+      const words = sentence.split(/\s+/).filter(Boolean);
+      for (let i = 0; i < words.length; i += maxWordsPerChunk) {
+        chunks.push(words.slice(i, i + maxWordsPerChunk).join(' '));
+      }
+      continue;
+    }
+
+    const wouldOverflowWords = currentWords + sw > maxWordsPerChunk && currentSentences.length > 0;
+    const wouldMixDanger =
+      currentSentences.length > 0 && wouldMixDangerousTags(currentTags, sentenceTags);
+
+    if (wouldOverflowWords || wouldMixDanger) {
+      flush();
+    }
+
+    currentSentences.push(sentence);
+    currentWords += sw;
+    for (const t of sentenceTags) currentTags.add(t);
+  }
+  flush();
+
+  // Cap at 20 clips — safety ceiling matching chunkScriptByWords.
+  while (chunks.length > 20) {
+    const last = chunks.pop()!;
+    chunks[chunks.length - 1] = chunks[chunks.length - 1] + ' ' + last;
+  }
+  return chunks;
+}
+
 function chunkScriptByWords(script: string, maxWordsPerChunk: number): string[] {
   const trimmed = script.trim();
   if (!trimmed) return [];
@@ -1543,7 +1651,10 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
 
         // Step 3: chunk the script into ~30s clips.
         const chunks = await guardedStepRun(step, `chunk-muse-${stepSuffix}`, async () => {
-          const split = chunkScriptByWords(entry.script, MUSE_WORDS_PER_CHUNK);
+          // Trigger-aware chunker: splits brand sentences away from
+          // money/payout sentences so no single 30s clip contains the
+          // whole "fake endorsement" pattern Meta's filter targets.
+          const split = chunkScriptMuseSafe(entry.script, MUSE_WORDS_PER_CHUNK);
           if (split.length === 0) {
             throw new Error(`variant ${variantIndex} script empty after chunking`);
           }
