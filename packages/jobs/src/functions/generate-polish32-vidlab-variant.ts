@@ -622,12 +622,11 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
         modelChoice === 'vidlab-video-flash' ||
         modelChoice === 'topview-avatar4' ||
         modelChoice === 'topview-avatar4-fast'
-        // Muse Video 2 intentionally SKIPPED here — passing audios[] on
-        // Muse bumps the clip from $0.03/sec standard to $0.08/sec
-        // extended tier (2.7× cost). Muse synthesizes its own voice from
-        // the prompt dialogue + persona image, which is still high
-        // quality (#1 Arena ranking). Skipping the vidlab-audio-1 step
-        // saves ~$3 per 60s variant.
+        // Muse Video 2 intentionally SKIPPED here — user wants to test
+        // the pure $0.03/s standard tier first. Without audios[] voice
+        // may drift between clips on multi-clip ads; acceptable risk
+        // for the cost-first test. Smart tier-switching is in the
+        // commit history if we need it back.
       ) {
         // Generate ~10s of flat-delivery audio via vidlab-audio-1. Pass as
         // `input.audio` to every vidlab-video-flash clip below. Per
@@ -1538,8 +1537,7 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
         const MUSE_WORDS_PER_CHUNK = 75; // ~2.5 wps × 30s
         // $0.03/s × 30s = $0.90/clip. $1.00 ceiling = 11% headroom.
         // Standard tier — no audios[] so we never fall through to the
-        // $0.08/s extended tier (which would quote $2.40/clip and burn
-        // 2.7× the budget).
+        // $0.08/s extended tier (which would quote $2.40/clip).
         const MUSE_PER_CLIP_MAX_COST = 1.0;
         const MUSE_ASPECT: '9:16' | '16:9' = aspectRatio === '16:9' ? '16:9' : '9:16';
 
@@ -1583,7 +1581,8 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
                   image_mode: 'reference',
                   // NO audios[] — standard tier $0.03/s. Muse synthesizes
                   // its own voice from the prompt dialogue + persona
-                  // image. Trade persona-voice lineage for 2.7× cheaper.
+                  // image. Voice may drift between clips on multi-clip
+                  // ads; we're testing pure-cost first.
                 },
                 maxCostUsd: MUSE_PER_CLIP_MAX_COST,
                 generationJobId: jobId,
