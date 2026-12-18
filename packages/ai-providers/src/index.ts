@@ -710,3 +710,29 @@ export {
   type SubmitVidlabSystemRunInput,
   type CallVidlabChatInput,
 } from './vidlab-client';
+
+// Polish-31.0.45: TopView photo-avatar API — alternative to VidLab 1.5
+// after /v1/system-runs got paused. One submit → full 120s talking-head
+// from a persona image + voiceId + verbatim ttsText.
+export {
+  TOPVIEW_BASE_URL,
+  TopviewClientError,
+  isTopviewTerminal,
+  isTopviewSucceeded,
+  redactTopviewApiKey,
+  uploadTopviewFile,
+  uploadTopviewFileFromUrl,
+  submitTopviewVoiceClone,
+  queryTopviewVoiceClone,
+  submitTopviewPhotoAvatar,
+  queryTopviewPhotoAvatar,
+  resolveTopviewApiKey,
+  topviewUidFor,
+  type TopviewTaskStatus,
+  type TopviewPhotoAvatarTask,
+  type TopviewVoiceCloneTask,
+  type TopviewErrorKind,
+  type TopviewAvatarMode,
+  type SubmitTopviewVoiceCloneInput,
+  type SubmitTopviewPhotoAvatarInput,
+} from './topview-client';

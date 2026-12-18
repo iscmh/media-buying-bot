@@ -64,7 +64,14 @@ export type ProviderName =
   // UGC, Drama Ad, App Ad, …). Replaces our HeyGen Avatar IV +
   // Nano Banana + Seedance + Google Flow BYOK stack with one
   // bearer-token surface over vidlab.ai/v1.
-  | 'vidlab';
+  | 'vidlab'
+  // Polish-31.0.45: TopView (topview.ai) photo-avatar API —
+  // alternative to VidLab 1.5 after /v1/system-runs got paused.
+  // One submit builds a full 120s talking-head from a persona
+  // image + voiceId + verbatim ttsText. ~$0.53–$1.44 per 60s at
+  // Avatar 4 rates. Auth via Authorization: Bearer <API_KEY>
+  // plus a Topview-Uid header. api.topview.ai/v1.
+  | 'topview';
 
 export interface CallProviderInput {
   userId: string;

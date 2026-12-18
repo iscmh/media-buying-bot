@@ -14,7 +14,9 @@ export type UgcModelChoice =
   | 'creator-ugc'
   | 'veo-3.1-fast'
   | 'gemini-omni-1.1-flash'
-  | 'gemini-omni-1.2-flash';
+  | 'gemini-omni-1.2-flash'
+  | 'topview-avatar4'
+  | 'topview-avatar4-fast';
 
 export const UGC_MODEL_OPTIONS: Array<{
   value: UgcModelChoice;
@@ -22,8 +24,20 @@ export const UGC_MODEL_OPTIONS: Array<{
   description: string;
 }> = [
   {
+    value: 'topview-avatar4',
+    label: 'TopView Avatar 4 (NEW — test this first)',
+    description:
+      '~$1.06 per 60s on Business annual ($0.0176/sec). One-shot 120s talking-head — no chunking, no concat, no trim-end. Persona image + cloned voice + verbatim script in a single API call. Light silence-strip @ 1.2s post-pass. Alternative to VidLab 1.5 after /v1/system-runs got paused.',
+  },
+  {
+    value: 'topview-avatar4-fast',
+    label: 'TopView Avatar 4 Fast (cheapest viable)',
+    description:
+      '~$0.64 per 60s on Business annual ($0.01058/sec). Same one-shot flow as Avatar 4 but on the cheaper Fast model — expect lower lipsync quality. Try this if Avatar 4 quality is overkill.',
+  },
+  {
     value: 'vidlab-video-flash',
-    label: 'VidLab 1.5 direct (NEW default — Creator UGC paused)',
+    label: 'VidLab 1.5 direct (fallback)',
     description:
       '~$2.96 per 60s ($0.04/sec × 70s + voice-ref + image). Fixed 10s Talking Video clips. Delivery prompting via 80-char `accent` hint + deadpan start-frame image + voice reference clone. Chunked ~22 words/clip + ffmpeg trim-end 1.5s + silence-strip @ 1.2s.',
   },

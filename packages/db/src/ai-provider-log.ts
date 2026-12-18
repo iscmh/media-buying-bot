@@ -48,7 +48,11 @@ export async function logAiProviderApiCall(input: {
     | 'useapi_net'
     // Polish-31 PIVOT: VidLab unified API audit tag. Single bearer
     // key fronting every top image/video/audio model + their Systems.
-    | 'vidlab';
+    | 'vidlab'
+    // Polish-31.0.45: TopView photo-avatar API audit tag — alternative
+    // to VidLab 1.5 after /v1/system-runs got paused. One submit →
+    // 120s talking-head via api.topview.ai/v1.
+    | 'topview';
   endpoint: string;
   method: string;
   requestBody?: Record<string, unknown>;

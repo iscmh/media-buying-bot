@@ -45,6 +45,15 @@ import {
   VIDLAB_SYSTEMS,
   type VidlabGeneration,
   type VidlabSystemRun,
+  // Polish-31.0.45: TopView alt chain
+  resolveTopviewApiKey,
+  topviewUidFor,
+  uploadTopviewFileFromUrl,
+  submitTopviewVoiceClone,
+  queryTopviewVoiceClone,
+  submitTopviewPhotoAvatar,
+  queryTopviewPhotoAvatar,
+  TopviewClientError,
 } from '@mbb/ai-providers';
 import { removeSilencesFromMp4, trimAndConcatVideos } from '../lib/video-compress';
 import { uploadGeneratedVideoFromBuffer } from '../lib/storage';
@@ -100,7 +109,12 @@ export type UgcModelChoice =
   | 'veo-3.1-fast'
   | 'veo-3.1-lite'
   | 'gemini-omni-1.1-flash'
-  | 'gemini-omni-1.2-flash';
+  | 'gemini-omni-1.2-flash'
+  // Polish-31.0.45: TopView Avatar 4 alt — one-shot 120s talking-head
+  // via api.topview.ai, no chunking / no ffmpeg concat / no silence-
+  // strip needed since the model natively produces a full-length clip.
+  | 'topview-avatar4'
+  | 'topview-avatar4-fast';
 
 export interface Polish32VidlabVariantEventPayload {
   jobId: string;
@@ -461,10 +475,12 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
       modelChoice === 'gemini-omni-1.2-flash';
     const isVidlabDirect = modelChoice === 'vidlab-video-flash';
     const isCreatorUgc = modelChoice === 'creator-ugc';
-    if (!isGoogleModel && !isVidlabDirect && !isCreatorUgc) {
+    const isTopview = modelChoice === 'topview-avatar4' || modelChoice === 'topview-avatar4-fast';
+    if (!isGoogleModel && !isVidlabDirect && !isCreatorUgc && !isTopview) {
       throw new Error(
         `variant ${variantIndex} unknown modelChoice: ${JSON.stringify(modelChoice)}. ` +
-          `Valid: vidlab-video-flash, veo-3.1-fast, gemini-omni-1.1-flash, gemini-omni-1.2-flash, creator-ugc.`,
+          `Valid: vidlab-video-flash, topview-avatar4, topview-avatar4-fast, ` +
+          `veo-3.1-fast, gemini-omni-1.1-flash, gemini-omni-1.2-flash, creator-ugc.`,
       );
     }
     // Note: creator-ugc is DISABLED upstream — VidLab retired /v1/system-runs
@@ -562,7 +578,12 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
       // `input.audio` as a voice reference per input-fields.md, so we
       // pass a 30s flat-delivery sample to clone the chill deadpan vibe.
       let voiceReferenceUrl: string | null = null;
-      if (modelChoice === 'creator-ugc' || modelChoice === 'vidlab-video-flash') {
+      if (
+        modelChoice === 'creator-ugc' ||
+        modelChoice === 'vidlab-video-flash' ||
+        modelChoice === 'topview-avatar4' ||
+        modelChoice === 'topview-avatar4-fast'
+      ) {
         // Generate ~10s of flat-delivery audio via vidlab-audio-1. Pass as
         // `input.audio` to every vidlab-video-flash clip below. Per
         // input-fields.md: "audio on vidlab-video-flash: the voice
@@ -1153,6 +1174,287 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
             sizeBytes: r.sizeBytes,
           });
         });
+      } else if (modelChoice === 'topview-avatar4' || modelChoice === 'topview-avatar4-fast') {
+        // ═════════════════════════════════════════════════════════════════
+        // TopView Avatar 4 branch (Polish-31.0.45)
+        // ═════════════════════════════════════════════════════════════════
+        //
+        // One-shot 120s talking-head via api.topview.ai. Flow:
+        //   1. Upload start-frame image → templateImageFileId
+        //   2. Upload voice-ref audio → originVoiceFileId
+        //   3. Clone the voice → poll → voiceId
+        //   4. Submit photo_avatar task with mode=avatar4 (or avatar4Fast),
+        //      scriptMode=text, ttsText=entry.script, voiceId, templateImageFileId
+        //   5. Poll query endpoint (status 1=queued 2=running 3=succeeded 4=failed)
+        //   6. Download the finished mp4 → silence-strip (same post-pass as
+        //      creator-ugc: catches anything >=1.2s dead air) → upload to Supabase
+        //
+        // No chunking, no ffmpeg concat, no trim-end — TopView natively
+        // produces a full-length clip, so all the vidlab-video-flash
+        // seam-fixing machinery doesn't apply.
+        const TOPVIEW_MODE = modelChoice === 'topview-avatar4-fast' ? 'avatar4Fast' : 'avatar4';
+        const TOPVIEW_POLL_MAX_ATTEMPTS = 40; // 40 × 15s = 10min ceiling
+        const TOPVIEW_POLL_INTERVAL_SECONDS = 15;
+        const TOPVIEW_VOICE_CLONE_POLL_MAX = 20; // 20 × 10s = 3.3min
+        const TOPVIEW_VOICE_CLONE_INTERVAL_SECONDS = 10;
+        const uid = topviewUidFor(userId);
+
+        // ───── Step 3 (topview): Upload start-frame image ─────
+        const startFrameUpload = await guardedStepRun(
+          step,
+          `topview-upload-image-${stepSuffix}`,
+          async () => {
+            const apiKey = resolveTopviewApiKey();
+            try {
+              const r = await uploadTopviewFileFromUrl({
+                userId,
+                apiKey,
+                uid,
+                sourceUrl: startFrameUrl,
+                contentType: 'image/png',
+                filename: `start-frame-v${variantIndex}.png`,
+                generationJobId: jobId,
+              });
+              return safeInngestStepReturn({ fileId: r.fileId });
+            } catch (err) {
+              const message = err instanceof TopviewClientError ? err.message : String(err);
+              throw new Error(`topview-upload-image: ${message}`);
+            }
+          },
+        );
+
+        // ───── Step 3.5 (topview): Upload voice-ref + clone voice ─────
+        // If we have a voiceReferenceUrl from vidlab-audio-1, clone it;
+        // otherwise fall back to a TopView stock voiceId (not great, but
+        // the submit requires SOMETHING in scriptMode=text).
+        let topviewVoiceId: string | null = null;
+        if (voiceReferenceUrl) {
+          const voiceUpload = await guardedStepRun(
+            step,
+            `topview-upload-voice-${stepSuffix}`,
+            async () => {
+              const apiKey = resolveTopviewApiKey();
+              try {
+                const r = await uploadTopviewFileFromUrl({
+                  userId,
+                  apiKey,
+                  uid,
+                  sourceUrl: voiceReferenceUrl!,
+                  contentType: 'audio/mpeg',
+                  filename: `voice-ref-v${variantIndex}.mp3`,
+                  generationJobId: jobId,
+                });
+                return safeInngestStepReturn({ fileId: r.fileId });
+              } catch (err) {
+                const message = err instanceof TopviewClientError ? err.message : String(err);
+                throw new Error(`topview-upload-voice: ${message}`);
+              }
+            },
+          );
+
+          const cloneSubmit = await guardedStepRun(
+            step,
+            `topview-clone-submit-${stepSuffix}`,
+            async () => {
+              const apiKey = resolveTopviewApiKey();
+              try {
+                const r = await submitTopviewVoiceClone({
+                  userId,
+                  apiKey,
+                  uid,
+                  originVoiceFileId: voiceUpload.fileId,
+                  generationJobId: jobId,
+                });
+                return safeInngestStepReturn({ taskId: r.taskId });
+              } catch (err) {
+                const message = err instanceof TopviewClientError ? err.message : String(err);
+                throw new Error(`topview-clone-submit: ${message}`);
+              }
+            },
+          );
+
+          for (let attempt = 0; attempt < TOPVIEW_VOICE_CLONE_POLL_MAX; attempt++) {
+            const pollResult = await guardedStepRun(
+              step,
+              `topview-clone-poll-${stepSuffix}-${attempt}`,
+              async () => {
+                const apiKey = resolveTopviewApiKey();
+                try {
+                  const task = await queryTopviewVoiceClone({
+                    userId,
+                    apiKey,
+                    uid,
+                    taskId: cloneSubmit.taskId,
+                    generationJobId: jobId,
+                  });
+                  return safeInngestStepReturn({
+                    status: task.status,
+                    voiceId: task.voiceId ?? null,
+                    errorMsg: task.errorMsg ?? null,
+                  });
+                } catch (err) {
+                  const message = err instanceof TopviewClientError ? err.message : String(err);
+                  throw new Error(`topview-clone-poll: ${message}`);
+                }
+              },
+            );
+            if (pollResult.status === 4) {
+              // Voice clone failed → fall back to no clone (TopView default voice).
+              console.warn(
+                `[polish32-vidlab-variant] v${variantIndex} topview voice clone failed, ` +
+                  `falling back to default voice: ${pollResult.errorMsg}`,
+              );
+              break;
+            }
+            if (pollResult.status === 3) {
+              topviewVoiceId = pollResult.voiceId;
+              break;
+            }
+            await step.sleep(
+              `topview-clone-wait-${stepSuffix}-${attempt}`,
+              `${TOPVIEW_VOICE_CLONE_INTERVAL_SECONDS}s`,
+            );
+          }
+        }
+
+        // TopView requires A voiceId when scriptMode=text. If voice clone
+        // failed or no voice-ref was provided, fail hard — the admin can
+        // retry. Letting it through without a voiceId would cause the
+        // submit to 400 later anyway.
+        if (!topviewVoiceId) {
+          throw new Error(
+            `variant ${variantIndex} topview: no voiceId available. ` +
+              `vidlab-audio-1 voice-ref generation or TopView clone failed. ` +
+              `Retry to regenerate the voice sample.`,
+          );
+        }
+
+        // ───── Step 4 (topview): Submit photo_avatar task ─────
+        const avatarSubmit = await guardedStepRun(
+          step,
+          `topview-submit-${stepSuffix}`,
+          async () => {
+            const apiKey = resolveTopviewApiKey();
+            try {
+              const r = await submitTopviewPhotoAvatar({
+                userId,
+                apiKey,
+                uid,
+                mode: TOPVIEW_MODE,
+                templateImageFileId: startFrameUpload.fileId,
+                scriptMode: 'text',
+                ttsText: entry.script,
+                voiceId: topviewVoiceId,
+                // 600-char motion/expression hint — TopView's only prompting
+                // channel for delivery vibe. Mirrors the VLF_ACCENT directive.
+                customMotion:
+                  'Chill deadpan delivery — a tired friend casually saying this to camera on a voice memo, not a performer. Natural conversational pacing, no dramatic sighs, no gasps, no stretched vowels, no long pauses. Static locked selfie-camera, no scene changes.',
+                generationJobId: jobId,
+              });
+              return safeInngestStepReturn({ taskId: r.taskId });
+            } catch (err) {
+              const message = err instanceof TopviewClientError ? err.message : String(err);
+              throw new Error(`topview-submit: ${message}`);
+            }
+          },
+        );
+
+        // ───── Step 5 (topview): Poll until terminal ─────
+        let topviewVideoUrl: string | null = null;
+        let topviewCostCredit = 0;
+        for (let attempt = 0; attempt < TOPVIEW_POLL_MAX_ATTEMPTS; attempt++) {
+          const pollResult = await guardedStepRun(
+            step,
+            `topview-poll-${stepSuffix}-${attempt}`,
+            async () => {
+              const apiKey = resolveTopviewApiKey();
+              try {
+                const task = await queryTopviewPhotoAvatar({
+                  userId,
+                  apiKey,
+                  uid,
+                  taskId: avatarSubmit.taskId,
+                  generationJobId: jobId,
+                });
+                return safeInngestStepReturn({
+                  status: task.status,
+                  videoUrl: task.videoUrl ?? null,
+                  costCredit: task.costCredit ?? null,
+                  errorMsg: task.errorMsg ?? null,
+                  errorCode: task.errorCode ?? null,
+                });
+              } catch (err) {
+                const message = err instanceof TopviewClientError ? err.message : String(err);
+                throw new Error(`topview-poll: ${message}`);
+              }
+            },
+          );
+
+          if (pollResult.status === 4) {
+            throw new Error(
+              `variant ${variantIndex} topview failed: ` +
+                `${pollResult.errorMsg ?? pollResult.errorCode ?? 'unknown'}`,
+            );
+          }
+          if (pollResult.status === 3) {
+            if (!pollResult.videoUrl) {
+              throw new Error(`variant ${variantIndex} topview succeeded but no videoUrl`);
+            }
+            topviewVideoUrl = pollResult.videoUrl;
+            topviewCostCredit = pollResult.costCredit ?? 0;
+            break;
+          }
+          await step.sleep(
+            `topview-poll-wait-${stepSuffix}-${attempt}`,
+            `${TOPVIEW_POLL_INTERVAL_SECONDS}s`,
+          );
+        }
+        if (!topviewVideoUrl) {
+          throw new Error(
+            `variant ${variantIndex} topview still running after ` +
+              `${TOPVIEW_POLL_MAX_ATTEMPTS} × ${TOPVIEW_POLL_INTERVAL_SECONDS}s`,
+          );
+        }
+
+        // ───── Step 6 (topview): Download + optional silence-strip + upload ─────
+        uploaded = await guardedStepRun(step, `topview-upload-final-${stepSuffix}`, async () => {
+          const dlRes = await fetch(topviewVideoUrl!);
+          if (!dlRes.ok) {
+            throw new Error(`Download TopView output failed: HTTP ${dlRes.status}`);
+          }
+          const rawBuffer = Buffer.from(await dlRes.arrayBuffer());
+
+          // Light silence-strip at 1.2s / -30dB — same threshold as the
+          // creator-ugc branch. Only trims GENUINELY dramatic pauses; keeps
+          // natural comma rhythm intact.
+          const stripped = await removeSilencesFromMp4(rawBuffer, {
+            minSilenceSec: 1.2,
+            thresholdDb: -30,
+          });
+          if (stripped.wasProcessed) {
+            console.log(
+              `[polish32-vidlab-variant] v${variantIndex} topview silence-strip removed ` +
+                `${stripped.numCuts} gaps totaling ${stripped.silencesRemovedMs}ms`,
+            );
+          }
+
+          const r = await uploadGeneratedVideoFromBuffer({
+            userId,
+            jobId,
+            buffer: stripped.buffer,
+            filename: `polish32-var${variantIndex}-${modelChoice}`,
+          });
+          return safeInngestStepReturn({
+            path: r.path,
+            publicUrl: r.publicUrl,
+            sizeBytes: r.sizeBytes,
+          });
+        });
+
+        // Stash cost for the meta patch below. googleClipCount reused as
+        // a diagnostic field; set to 1 (single-shot) for TopView.
+        googleClipCount = 1;
+        void topviewCostCredit;
       } else {
         // ═════════════════════════════════════════════════════════════════
         // Google-model branch (Veo 3.1 Fast / Gemini Omni 1.2 / Omni 1.1)
@@ -1362,6 +1664,16 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
         // reused as the vlf clip count. Price was $0.02/sec pre-2026-12-04
         // VidLab update; current docs show $0.04/sec.
         variantCost = startFrameCostUsd + (voiceReferenceUrl ? 0.07 : 0) + googleClipCount * 0.4;
+      } else if (modelChoice === 'topview-avatar4') {
+        // TopView Avatar 4 @ $0.0176/sec on Business annual × clip seconds.
+        // Script length drives the clip length; estimate ~0.4s/word (150wpm
+        // speech rate), capped at 120s. googleClipCount is 1 (one-shot).
+        const estSec = Math.min(120, Math.max(10, entry.script.split(/\s+/).length * 0.4));
+        variantCost = startFrameCostUsd + (voiceReferenceUrl ? 0.07 : 0) + estSec * 0.0176;
+      } else if (modelChoice === 'topview-avatar4-fast') {
+        // avatar4Fast @ $0.01058/sec on Business annual ($0.64 per 60s).
+        const estSec = Math.min(120, Math.max(10, entry.script.split(/\s+/).length * 0.4));
+        variantCost = startFrameCostUsd + (voiceReferenceUrl ? 0.07 : 0) + estSec * 0.01058;
       } else {
         const cfg = GOOGLE_MODEL_CONFIG[modelChoice]!;
         variantCost = startFrameCostUsd + googleClipCount * cfg.clipSec * cfg.pricePerSec;
