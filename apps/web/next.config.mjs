@@ -67,5 +67,12 @@ export default sentryEnabled
       widenClientFileUpload: true,
       hideSourceMaps: true,
       disableLogger: true,
+      // Polish-31.0.55: don't fail the whole Vercel build when Sentry's
+      // API is 5xx'ing. Hit 504 "Downstream timeout" on 31.0.54 during
+      // the post-build `sentry-cli releases finalize` step and lost the
+      // deploy over an outage that had nothing to do with our code.
+      errorHandler: (err) => {
+        console.warn('[sentry build] non-fatal error (deploy continues):', err?.message ?? err);
+      },
     })
   : nextConfig;

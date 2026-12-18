@@ -22,7 +22,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // covered by the existing 28.\d+.\d+ arm above.
   });
 
-  it('is currently 31.0.54 (Polish-31 Muse Video 2 trigger-aware chunker — new chunkScriptMuseSafe isolates brand sentences from money/payout sentences across clip boundaries so Meta\'s filter never sees the full "fake endorsement" pattern in a single 30s clip; user suggestion from 2026-12-18 after reason=other on a sanitized script)', () => {
+  it("is currently 31.0.55 (Polish-31 Sentry release-finalize is now non-fatal — withSentryConfig errorHandler logs and continues so a Sentry 5xx outage during post-build release upload never kills the Vercel deploy; also retriggers 31.0.54's muse chunker ship which lost its deploy to a Sentry 504)", () => {
     // The value MUST match packages/shared/src/polish-version.ts.
     // Bumping the constant without updating this pin fails CI —
     // that's the point: a version bump is a deliberate act, not
@@ -32,7 +32,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // 4-key BYOK wall (HeyGen + Nano Banana + Seedance + Google
     // Flow). Older pipelines stay on disk for rollback until PIVOT
     // 4 flips the generate-form default + hides their cards.
-    expect(POLISH_VERSION).toBe('31.0.54');
+    expect(POLISH_VERSION).toBe('31.0.55');
   });
 
   it('POLISH_RELEASE_NAME is a non-empty human-readable slug', () => {
