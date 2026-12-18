@@ -22,7 +22,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // covered by the existing 28.\d+.\d+ arm above.
   });
 
-  it('is currently 31.0.58 (Polish-31 KEEP SCRIPT 1:1 per user directive — reverted 31.0.56 brand sanitizer and 31.0.57 payout sanitizer from the live muse pipeline; only the Corp-requested chunker runs so brand-only and money-only sentences get split across clip boundaries but the script itself is preserved verbatim; sanitizers stay exported for test coverage + opt-in later)', () => {
+  it("is currently 31.0.59 (Polish-31 Muse variable-duration isolation — new chunkScriptMuseIsolateMixed returns MuseClip[] with per-clip durations; inherently-mixed sentences (brand+money in one sentence) get isolated into their own 4-8s clip with no neighboring context so Meta's filter has minimal surface to grab; packed clips still 30s; worker uses each clip's own durationSec + scaled max_cost_usd; script still preserved 1:1)", () => {
     // The value MUST match packages/shared/src/polish-version.ts.
     // Bumping the constant without updating this pin fails CI —
     // that's the point: a version bump is a deliberate act, not
@@ -32,7 +32,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // 4-key BYOK wall (HeyGen + Nano Banana + Seedance + Google
     // Flow). Older pipelines stay on disk for rollback until PIVOT
     // 4 flips the generate-form default + hides their cards.
-    expect(POLISH_VERSION).toBe('31.0.58');
+    expect(POLISH_VERSION).toBe('31.0.59');
   });
 
   it('POLISH_RELEASE_NAME is a non-empty human-readable slug', () => {

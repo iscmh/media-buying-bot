@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   chunkScriptMuseSafe,
+  chunkScriptMuseIsolateMixed,
   sanitizeMuseInherentMix,
   sanitizeMusePayoutClaims,
 } from '../src/functions/generate-polish32-vidlab-variant';
@@ -198,5 +199,65 @@ describe('sanitizeMusePayoutClaims — strip specific dollar amounts + mail-arri
   it('is a no-op for scripts with no money triggers', () => {
     const script = 'My wife is cool. I love her. We went to the park.';
     expect(sanitizeMusePayoutClaims(script)).toBe(script);
+  });
+});
+
+describe('chunkScriptMuseIsolateMixed — variable-duration isolation of mixed sentences', () => {
+  it('isolates a brand+money sentence into its own short clip', () => {
+    const script =
+      'My wife is cool. Walmart paid me to tell them what I think about their store. I love her.';
+    const clips = chunkScriptMuseIsolateMixed(script, 75);
+    const isolated = clips.filter((c) => c.reason === 'isolated-inherent-mix');
+    expect(isolated.length).toBe(1);
+    expect(isolated[0]!.text).toContain('Walmart');
+    expect(isolated[0]!.text).toContain('paid me');
+    expect(isolated[0]!.durationSec).toBeLessThanOrEqual(8);
+    expect(isolated[0]!.durationSec).toBeGreaterThanOrEqual(4);
+  });
+
+  it('respects Muse 4s minimum duration for very short sentences', () => {
+    const script = '$500 MasterCards.';
+    const clips = chunkScriptMuseIsolateMixed(script, 75);
+    expect(clips.length).toBe(1);
+    expect(clips[0]!.durationSec).toBeGreaterThanOrEqual(4);
+    expect(clips[0]!.reason).toBe('isolated-inherent-mix');
+  });
+
+  it('packs neutral + brand-only + money-only sentences into 30s packed clips', () => {
+    const script = 'My wife is cool. Like Walmart. Target. Amazon. I love her.';
+    const clips = chunkScriptMuseIsolateMixed(script, 75);
+    const packed = clips.filter((c) => c.reason === 'packed');
+    expect(packed.every((c) => c.durationSec === 30)).toBe(true);
+  });
+
+  it('handles the user 2026-12-18 full survey-rewards script', () => {
+    const script = [
+      "My wife doesn't know I'm recording this, but I don't care anymore.",
+      'I gotta tell somebody.',
+      "I've been stressing about money for like two years straight.",
+      'My buddy Carlos from work showed me something last week at lunch.',
+      'He said these big companies pay people to give opinions on their products.',
+      'Like Walmart.',
+      'Target.',
+      'Amazon.',
+      "He said he's been getting $500 prepaid MasterCards in the mail.",
+      'Multiple ones.',
+      'Walmart paid me to tell them what I think about their store.',
+      'Tap below and watch the video.',
+    ].join(' ');
+    const clips = chunkScriptMuseIsolateMixed(script, 75);
+    const isolated = clips.filter((c) => c.reason === 'isolated-inherent-mix');
+    // The two inherently-mixed sentences should each be their own clip.
+    expect(isolated.length).toBe(2);
+    expect(isolated.some((c) => c.text.includes('MasterCards'))).toBe(true);
+    expect(isolated.some((c) => c.text.includes('Walmart paid me'))).toBe(true);
+    // All isolated clips short.
+    for (const c of isolated) {
+      expect(c.durationSec).toBeLessThanOrEqual(8);
+    }
+  });
+
+  it('returns empty on empty input', () => {
+    expect(chunkScriptMuseIsolateMixed('', 75)).toEqual([]);
   });
 });

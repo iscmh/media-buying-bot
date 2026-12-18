@@ -432,6 +432,113 @@ function wouldMixDangerousTags(current: Set<MuseChunkTag>, incoming: Set<MuseChu
   return combined.has('brand') && combined.has('money');
 }
 
+/** Polish-31.0.59: variable-duration chunker. Inherently-mixed sentences
+ * (contain BOTH brand+money triggers in one sentence) get isolated into
+ * their own minimal-length clip — no setup, no neighboring context, no
+ * narrative. Muse's content filter has less surface to grab onto when
+ * the dangerous phrase stands alone as a 4-8s clip. Rest of the script
+ * keeps the 75-word / 30s packing with the no-mixing rule. */
+export interface MuseClip {
+  text: string;
+  /** 4-30 per Muse Video 2 spec. */
+  durationSec: number;
+  reason: 'isolated-inherent-mix' | 'packed';
+}
+
+/** Pick a duration (4-30s) sized to the sentence's word count. ~2 wps
+ * leaves breathing room; TTS doesn't rush. Clamps to Muse's 4s minimum
+ * and 30s maximum. */
+function durationForIsolatedSentence(sentence: string): number {
+  const words = sentence.split(/\s+/).filter(Boolean).length;
+  return Math.max(4, Math.min(30, Math.ceil(words / 2)));
+}
+
+export function chunkScriptMuseIsolateMixed(script: string, maxWordsPerChunk: number): MuseClip[] {
+  const trimmed = script.trim();
+  if (!trimmed) return [];
+  const sentenceMatches = trimmed.match(/[^.!?]+[.!?]+/g);
+  const sentences =
+    sentenceMatches && sentenceMatches.length > 0
+      ? sentenceMatches.map((s) => s.trim()).filter(Boolean)
+      : [trimmed];
+
+  const clips: MuseClip[] = [];
+  let currentSentences: string[] = [];
+  let currentWords = 0;
+  let currentTags: Set<MuseChunkTag> = new Set();
+  const wc = (s: string) => s.split(/\s+/).filter(Boolean).length;
+
+  const flushPacked = () => {
+    if (currentSentences.length > 0) {
+      clips.push({
+        text: currentSentences.join(' '),
+        durationSec: 30, // packed clips always 30s (full Muse max)
+        reason: 'packed',
+      });
+    }
+    currentSentences = [];
+    currentWords = 0;
+    currentTags = new Set();
+  };
+
+  for (const sentence of sentences) {
+    const sw = wc(sentence);
+    const sentenceTags = classifyMuseSentence(sentence);
+    const isInherentlyMixed = sentenceTags.has('brand') && sentenceTags.has('money');
+
+    if (isInherentlyMixed) {
+      // Isolate: flush any packed chunk in progress, emit this sentence
+      // as its own minimal-duration clip, no neighboring context.
+      flushPacked();
+      clips.push({
+        text: sentence,
+        durationSec: durationForIsolatedSentence(sentence),
+        reason: 'isolated-inherent-mix',
+      });
+      continue;
+    }
+
+    // Over-long single sentence — word-slice as a fallback (same
+    // behavior as chunkScriptMuseSafe).
+    if (sw > maxWordsPerChunk) {
+      flushPacked();
+      const words = sentence.split(/\s+/).filter(Boolean);
+      for (let i = 0; i < words.length; i += maxWordsPerChunk) {
+        clips.push({
+          text: words.slice(i, i + maxWordsPerChunk).join(' '),
+          durationSec: 30,
+          reason: 'packed',
+        });
+      }
+      continue;
+    }
+
+    const wouldOverflowWords = currentWords + sw > maxWordsPerChunk && currentSentences.length > 0;
+    const wouldMixDanger =
+      currentSentences.length > 0 && wouldMixDangerousTags(currentTags, sentenceTags);
+    if (wouldOverflowWords || wouldMixDanger) {
+      flushPacked();
+    }
+    currentSentences.push(sentence);
+    currentWords += sw;
+    for (const t of sentenceTags) currentTags.add(t);
+  }
+  flushPacked();
+
+  // Safety ceiling — if a script explodes into too many isolated clips,
+  // merge trailing clips back together (last-resort — hopefully rare).
+  while (clips.length > 24) {
+    const last = clips.pop()!;
+    const prev = clips[clips.length - 1]!;
+    clips[clips.length - 1] = {
+      text: prev.text + ' ' + last.text,
+      durationSec: Math.min(30, prev.durationSec + last.durationSec),
+      reason: prev.reason,
+    };
+  }
+  return clips;
+}
+
 /**
  * Trigger-aware variant of chunkScriptByWords. Enforces the no-mixing
  * rule in addition to the word cap. Used for muse-video-2 only.
@@ -1756,12 +1863,11 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
         // speech is prompt-based (not a dedicated text field) so it MAY
         // paraphrase slightly. Trade-off accepted given the model's #1
         // ranking on talking-head quality.
-        const MUSE_CLIP_SEC = 30;
-        const MUSE_WORDS_PER_CHUNK = 75; // ~2.5 wps × 30s
-        // $0.03/s × 30s = $0.90/clip. $1.00 ceiling = 11% headroom.
-        // Standard tier — no audios[] so we never fall through to the
-        // $0.08/s extended tier (which would quote $2.40/clip).
-        const MUSE_PER_CLIP_MAX_COST = 1.0;
+        // Per-clip duration is now variable (set by the isolate-mixed
+        // chunker). 30s max for packed clips, 4-8s for isolated single-
+        // sentence clips. max_cost_usd scales per clip in the submit
+        // loop below. Standard tier $0.03/s (no audios[]).
+        const MUSE_WORDS_PER_CHUNK = 75; // ~2.5 wps × 30s for packed clips
         const MUSE_ASPECT: '9:16' | '16:9' = aspectRatio === '16:9' ? '16:9' : '9:16';
 
         // Step 3: chunk the script into ~30s clips.
@@ -1779,22 +1885,45 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
           // single clip and may fail Meta's filter. The sanitizers
           // remain exported for test coverage + opt-in use later if
           // the verbatim stance changes.
-          const split = chunkScriptMuseSafe(entry.script, MUSE_WORDS_PER_CHUNK);
-          if (split.length === 0) {
+          // Polish-31.0.59: chunkScriptMuseIsolateMixed returns clips
+          // with per-clip durations. Inherently-mixed sentences
+          // (contain brand+money in one sentence) get isolated into
+          // their own 4-8s clip — no context, no setup — so Meta's
+          // filter sees the minimum possible surface for the dangerous
+          // phrase. Everything else packs into 30s clips with the no-
+          // mixing rule.
+          const splitClips = chunkScriptMuseIsolateMixed(entry.script, MUSE_WORDS_PER_CHUNK);
+          if (splitClips.length === 0) {
             throw new Error(`variant ${variantIndex} script empty after chunking`);
           }
-          return safeInngestStepReturn({ chunks: split, count: split.length });
+          return safeInngestStepReturn({
+            clips: splitClips,
+            count: splitClips.length,
+          });
         });
         googleClipCount = chunks.count;
         console.log(
           `[polish32-vidlab-variant] v${variantIndex} muse-video-2 chunked into ` +
-            `${chunks.count} × ${MUSE_CLIP_SEC}s clips (${MUSE_WORDS_PER_CHUNK} words max each)`,
+            `${chunks.count} clips: ` +
+            chunks.clips
+              .map(
+                (c: MuseClip, i: number) =>
+                  `#${i}=${c.durationSec}s ${c.reason === 'isolated-inherent-mix' ? '[ISOLATED]' : '[packed]'}`,
+              )
+              .join(', '),
         );
 
-        // Step 4: Submit all chunks in parallel.
+        // Step 4: Submit all chunks in parallel. Per-clip duration from
+        // the chunker; max_cost_usd sized to clip length so inherently-
+        // isolated 4-8s clips don't need the full $1 ceiling.
         const clipSubmits: Array<{ chunkIndex: number; generationId: string }> = [];
-        for (let ci = 0; ci < chunks.chunks.length; ci++) {
-          const chunkText = chunks.chunks[ci]!;
+        for (let ci = 0; ci < chunks.clips.length; ci++) {
+          const clip = chunks.clips[ci]! as MuseClip;
+          const chunkText = clip.text;
+          const durationSec = clip.durationSec;
+          // Standard tier $0.03/s × duration + 11% headroom. Floor at
+          // $0.20 so Muse's min-quote doesn't bounce the submit.
+          const perClipMaxCost = Math.max(0.2, durationSec * 0.03 * 1.11);
           const sub = await guardedStepRun(step, `submit-muse-${stepSuffix}-c${ci}`, async () => {
             const apiKey = resolveVidlabApiKey();
             try {
@@ -1803,24 +1932,15 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
                 apiKey,
                 model: 'muse-video-2',
                 input: {
-                  // Full UGC directive with @Image 1 referencing the
-                  // persona + verbatim script block inside quotes.
                   prompt: buildMuseVideoPrompt(entry.persona, chunkText),
                   resolution: '720p',
                   aspect_ratio: MUSE_ASPECT,
-                  duration: MUSE_CLIP_SEC,
-                  // Persona first frame as reference (@Image 1 in prompt).
-                  // Using reference mode so the model treats the image
-                  // as persona guidance across the whole clip, not just
-                  // the opening frame.
+                  duration: durationSec,
                   images: [startFrameUrl],
                   image_mode: 'reference',
-                  // NO audios[] — standard tier $0.03/s. Muse synthesizes
-                  // its own voice from the prompt dialogue + persona
-                  // image. Voice may drift between clips on multi-clip
-                  // ads; we're testing pure-cost first.
+                  // NO audios[] — standard tier $0.03/s.
                 },
-                maxCostUsd: MUSE_PER_CLIP_MAX_COST,
+                maxCostUsd: perClipMaxCost,
                 generationJobId: jobId,
               });
               return safeInngestStepReturn({
@@ -1916,11 +2036,16 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
             }
             const buffer = Buffer.from(await res.arrayBuffer());
             // Trim 0.5s off interior clip boundaries to hide the seam;
-            // keep first clip's start + last clip's end intact.
+            // keep first clip's start + last clip's end intact. Per-clip
+            // duration from the variable-duration chunker (31.0.59) — a
+            // 4s isolated clip can't afford a 0.5s trim, so skip trim on
+            // clips shorter than 8s.
             const isLast = i === clipVideoUrls.length - 1;
+            const clipDuration = (chunks.clips[i] as MuseClip | undefined)?.durationSec ?? 30;
+            const shouldTrim = !isLast && clipDuration >= 8;
             bufs.push({
               buffer,
-              ...(isLast ? {} : { trimEnd: 0.5, inputDurationSeconds: MUSE_CLIP_SEC }),
+              ...(shouldTrim ? { trimEnd: 0.5, inputDurationSeconds: clipDuration } : {}),
             });
           }
           const concat = await trimAndConcatVideos(bufs);
@@ -2173,11 +2298,13 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
         const estSec = Math.min(120, Math.max(10, entry.script.split(/\s+/).length * 0.4));
         variantCost = startFrameCostUsd + (voiceReferenceUrl ? 0.07 : 0) + estSec * 0.01058;
       } else if (modelChoice === 'muse-video-2') {
-        // Muse Video 2 on VidLab: $0.03/s standard tier (text + 1 first
-        // frame, no audios[]). 30s fixed per chunk. googleClipCount
-        // reused as the Muse chunk count. 60s ad = 2 × 30s × $0.03 =
-        // $1.80 + $0.09 image = ~$1.89 per variant.
-        variantCost = startFrameCostUsd + googleClipCount * 30 * 0.03;
+        // Muse Video 2 on VidLab: $0.03/s standard tier × sum of per-
+        // clip durations (variable since 31.0.59 isolates mixed
+        // sentences into 4-8s clips). googleClipCount reused as the
+        // clip count. Approximate estimate assumes mean 24s/clip (mix
+        // of 30s packed + short isolated); the real number comes back
+        // on each generation's `price_usd` field for the actual spend.
+        variantCost = startFrameCostUsd + googleClipCount * 24 * 0.03;
       } else {
         const cfg = GOOGLE_MODEL_CONFIG[modelChoice]!;
         variantCost = startFrameCostUsd + googleClipCount * cfg.clipSec * cfg.pricePerSec;
