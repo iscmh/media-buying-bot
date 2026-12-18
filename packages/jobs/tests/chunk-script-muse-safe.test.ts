@@ -5,7 +5,10 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { chunkScriptMuseSafe } from '../src/functions/generate-polish32-vidlab-variant';
+import {
+  chunkScriptMuseSafe,
+  sanitizeMuseInherentMix,
+} from '../src/functions/generate-polish32-vidlab-variant';
 
 const BRAND_WORDS = ['walmart', 'target', 'amazon', 'mastercard', 'visa', 'apple'];
 const MONEY_PATTERNS = ['$500', '$100', 'paid me', 'prepaid cards', 'prepaid card', 'sent me'];
@@ -100,5 +103,54 @@ describe('chunkScriptMuseSafe — trigger-aware splitting', () => {
     for (const c of chunks) {
       expect(c.split(/\s+/).filter(Boolean).length).toBeLessThanOrEqual(75);
     }
+  });
+});
+
+describe('sanitizeMuseInherentMix — strip brand words from mixed sentences', () => {
+  it('strips brand from a sentence that also contains money triggers', () => {
+    const script = "He said he's been getting $500 prepaid MasterCards in the mail.";
+    const out = sanitizeMuseInherentMix(script);
+    expect(out.toLowerCase()).not.toContain('mastercard');
+    expect(out).toContain('$500');
+    expect(out).toContain('cards');
+  });
+
+  it('rewrites sentence-starting brand to "They"', () => {
+    const script = 'Walmart paid me to tell them what I think about their store.';
+    const out = sanitizeMuseInherentMix(script);
+    expect(out.toLowerCase()).not.toContain('walmart');
+    expect(out).toContain('paid me');
+    expect(out.startsWith('They')).toBe(true);
+  });
+
+  it('leaves brand-only sentences alone (no money trigger)', () => {
+    const script = 'Like Walmart. Target. Amazon.';
+    const out = sanitizeMuseInherentMix(script);
+    expect(out).toContain('Walmart');
+    expect(out).toContain('Target');
+    expect(out).toContain('Amazon');
+  });
+
+  it('leaves money-only sentences alone (no brand trigger)', () => {
+    const script = 'Carlos said he gets prepaid cards in the mail. $500 each.';
+    const out = sanitizeMuseInherentMix(script);
+    expect(out).toBe(script);
+  });
+
+  it('handles the user 2026-12-18 inherently-mixed cases', () => {
+    const script = [
+      "He said he's been getting $500 prepaid MasterCards in the mail.",
+      'Walmart paid me to tell them what I think about their store.',
+    ].join(' ');
+    const out = sanitizeMuseInherentMix(script);
+    expect(out.toLowerCase()).not.toContain('mastercard');
+    expect(out.toLowerCase()).not.toContain('walmart');
+    expect(out).toContain('$500');
+    expect(out).toContain('paid me');
+  });
+
+  it('is a no-op for scripts with no triggers at all', () => {
+    const script = 'My wife is cool. I love her. We went to the park.';
+    expect(sanitizeMuseInherentMix(script)).toBe(script);
   });
 });
