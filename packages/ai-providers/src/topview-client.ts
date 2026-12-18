@@ -177,14 +177,34 @@ function unwrap<T>(
     errorMessage?: string;
   },
   op: string,
+  diag?: { uid?: string; apiKey?: string },
 ): T {
   if (!result.ok) {
     const msg = result.errorMessage ?? `${op}: HTTP ${result.status}`;
     const code = extractCode(result.rawBody);
+    // 31.0.49: on 401, surface the first/last 4 chars of UID + API key
+    // so the operator can confirm the Vercel env vars actually hold what
+    // they think. Does NOT leak the full secret.
+    let authDiag = '';
+    if (result.status === 401 && diag) {
+      const uidTag = diag.uid
+        ? `${diag.uid.slice(0, 4)}…${diag.uid.slice(-4)} (len=${diag.uid.length})`
+        : '<empty>';
+      const keyTag = diag.apiKey
+        ? `${diag.apiKey.slice(0, 4)}…${diag.apiKey.slice(-4)} (len=${diag.apiKey.length})`
+        : '<empty>';
+      authDiag = ` [sent Topview-Uid=${uidTag}, Authorization=Bearer ${keyTag}]`;
+    }
+    const rawExcerpt =
+      typeof result.rawBody === 'string'
+        ? ` [body: ${result.rawBody.slice(0, 200)}]`
+        : result.rawBody
+          ? ` [body: ${JSON.stringify(result.rawBody).slice(0, 200)}]`
+          : '';
     throw new TopviewClientError({
       kind: classifyTopviewError(result.status, code, msg),
       httpStatus: result.status,
-      message: `${op}: ${msg}`,
+      message: `${op}: ${msg}${authDiag}${rawExcerpt}`,
       code,
       raw: result.rawBody,
     });
@@ -308,7 +328,10 @@ export async function uploadTopviewFile(input: {
     timeoutMs: UPLOAD_CRED_TIMEOUT_MS,
     generationJobId: input.generationJobId,
   });
-  const cred = unwrap(credResult, 'uploadTopviewFile.credential');
+  const cred = unwrap(credResult, 'uploadTopviewFile.credential', {
+    uid: input.uid,
+    apiKey: input.apiKey,
+  });
 
   // Step 2: PUT bytes to S3-style uploadUrl.
   const putRes = await fetch(cred.uploadUrl, {
