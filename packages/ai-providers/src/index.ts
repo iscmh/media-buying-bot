@@ -738,3 +738,23 @@ export {
   type SubmitTopviewVoiceCloneInput,
   type SubmitTopviewPhotoAvatarInput,
 } from './topview-client';
+
+// Polish-31.0.50: TopView Platform API client (separate from legacy
+// api.topview.ai). For `pf_` keys obtained from platform.topview.ai.
+export {
+  TOPVIEW_PLATFORM_BASE_URL,
+  TopviewPlatformClientError,
+  listPlatformModels,
+  uploadPlatformFile,
+  uploadPlatformFileFromUrl,
+  submitPlatformPrediction,
+  pollPlatformPrediction,
+  isPlatformTerminal,
+  resolveTopviewPlatformApiKey,
+  type TopviewPlatformStatus,
+  type TopviewPlatformPrediction,
+  type TopviewPlatformModel,
+  type TopviewPlatformErrorKind,
+  type PlatformFileKind,
+  type SubmitPlatformPredictionInput,
+} from './topview-platform-client';

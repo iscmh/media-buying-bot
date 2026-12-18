@@ -22,7 +22,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // covered by the existing 28.\d+.\d+ arm above.
   });
 
-  it('is currently 31.0.49 (Polish-31 TopView 401 diagnostic — on 401 the error now includes first/last 4 chars + length of both the UID and API key being sent, plus the response body excerpt, so operator can confirm Vercel env vars are what they think; 31.0.45-48 fixed every known API-shape bug but still got 401, so the next suspect is credential values themselves)', () => {
+  it("is currently 31.0.50 (Polish-31 TopView Platform API research shelf — user's pf_ key points at platform-backend.topview.ai; research confirmed Platform's only Topview-provider model is topview-t1 text-to-video with NO photo-based talking-head avatar flow, so pf_ keys can't do our use case; built topview-platform-client.ts as a reference scaffold but NOT wired into the worker, which stays on the legacy sk-key avatar flow)", () => {
     // The value MUST match packages/shared/src/polish-version.ts.
     // Bumping the constant without updating this pin fails CI —
     // that's the point: a version bump is a deliberate act, not
@@ -32,7 +32,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // 4-key BYOK wall (HeyGen + Nano Banana + Seedance + Google
     // Flow). Older pipelines stay on disk for rollback until PIVOT
     // 4 flips the generate-form default + hides their cards.
-    expect(POLISH_VERSION).toBe('31.0.49');
+    expect(POLISH_VERSION).toBe('31.0.50');
   });
 
   it('POLISH_RELEASE_NAME is a non-empty human-readable slug', () => {

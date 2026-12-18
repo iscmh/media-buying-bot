@@ -45,7 +45,7 @@ import {
   VIDLAB_SYSTEMS,
   type VidlabGeneration,
   type VidlabSystemRun,
-  // Polish-31.0.45: TopView alt chain
+  // Polish-31.0.45: TopView alt chain (legacy api.topview.ai, sk- keys)
   resolveTopviewApiKey,
   resolveTopviewUid,
   uploadTopviewFileFromUrl,
