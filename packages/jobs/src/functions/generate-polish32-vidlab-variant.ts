@@ -1215,6 +1215,7 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
                 sourceUrl: startFrameUrl,
                 contentType: 'image/png',
                 filename: `start-frame-v${variantIndex}.png`,
+                format: 'image',
                 generationJobId: jobId,
               });
               return safeInngestStepReturn({ fileId: r.fileId });
@@ -1244,6 +1245,7 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
                   sourceUrl: voiceReferenceUrl!,
                   contentType: 'audio/mpeg',
                   filename: `voice-ref-v${variantIndex}.mp3`,
+                  format: 'audio',
                   generationJobId: jobId,
                 });
                 return safeInngestStepReturn({ fileId: r.fileId });

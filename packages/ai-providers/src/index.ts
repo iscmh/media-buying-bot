@@ -730,6 +730,7 @@ export {
   resolveTopviewUid,
   topviewUidFor,
   type TopviewTaskStatus,
+  type TopviewUploadFormat,
   type TopviewPhotoAvatarTask,
   type TopviewVoiceCloneTask,
   type TopviewErrorKind,

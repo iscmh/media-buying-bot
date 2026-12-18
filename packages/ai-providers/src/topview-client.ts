@@ -8,10 +8,10 @@
  * concat, don't fight end-of-clip dramatic beats. Price at Business
  * annual: ~$1.06 per 60s, or $0.53 with offPeak=true.
  *
- * ## Submit → poll → download
+ * ## Submit → poll → download  (Photo Avatar — Avatar4 flow)
  *
- *   POST /v1/video_avatar/task/submit        → { data: { taskId } }
- *   GET  /v1/video_avatar/task/query?taskId  → { data: { status, videoUrl, costCredit, ... } }
+ *   POST /v1/photo_avatar/task/submit        → { result: { taskId } }
+ *   GET  /v1/photo_avatar/task/query?taskId  → { result: { status, videoUrl, costCredit, ... } }
  *   GET  (download videoUrl directly)
  *
  * Status enum: 1 = queued, 2 = running, 3 = succeeded, 4 = failed.
@@ -22,17 +22,26 @@
  *                                              audio sample, returns a voiceId
  *   GET  /v1/voice/clone/task/query          → poll clone status
  *
- * ## File uploads (for persona images + voice samples)
+ * ## File uploads (for persona images + voice samples)  — 31.0.47 fix
  *
- *   POST /v1/file/upload_credential          → returns S3-style upload creds
- *   PUT  (upload to returned URL)            → returns a fileId to reference
+ *   GET  /v1/upload/credential?format=<kind> → { result: { fileId, fileName, format, uploadUrl } }
+ *   PUT  (upload file bytes to uploadUrl)    → S3-style upload, no body in response
+ *   GET  /v1/upload/check?fileId=<id>        → { result: <bool> } (optional)
+ *
+ *   The upload-credential call is a GET with a query param, NOT a POST.
+ *   31.0.45 build used POST /v1/file/upload_credential and got HTTP 401
+ *   (misleading status — the route didn't exist, TopView's gateway
+ *   returned 401 on any unknown authenticated path).
  *
  * ## Auth
  *
  *   Authorization: Bearer <TOPVIEW_API_KEY>
- *   Topview-Uid:    <stable per-tenant id>  — TopView treats this as the
- *                   logical sub-user. For admin raw-ugc we pass a fixed
- *                   value; for multi-tenant SaaS we pass the tenant UUID.
+ *   Topview-Uid:    <your account UID from dashboard → API Settings>
+ *
+ *   The UID is the account owner's UID, NOT a per-tenant string we make
+ *   up. If the UID field is empty on the dashboard, double-clicking the
+ *   profile avatar on the main page copies it to the clipboard (per
+ *   TopView's older community docs).
  *
  * ## Pricing
  *
@@ -41,8 +50,9 @@
  *   avatar5:     0.1 credits/sec  (no offPeak)
  *   offPeak=true: 50% off, 24h fallback timeout — don't use for SLA'd campaigns.
  *
- * Errors come back as { code: <non-zero>, msg: <string>, data: null }.
- * HTTP is usually 200 even for logical failures, so we classify by `code`.
+ * Response envelope: `{code, message, result}` (not `{code, msg, data}` as
+ * 31.0.45 assumed). `code: 0` = success; non-zero = logical failure with
+ * message in `message`.
  */
 
 import type { Buffer } from 'node:buffer';
@@ -138,11 +148,24 @@ function classifyTopviewError(
   return 'topview_unknown';
 }
 
-/** Standard TopView response envelope: { code: number, msg: string, data: T } */
+/** TopView response envelope. Current docs show `{code, message, result}`;
+ * older endpoints historically used `{code, msg, data}`. We accept both
+ * shapes to survive silent API tweaks. */
 interface TopviewEnvelope<T> {
   code: number;
-  msg: string;
-  data: T | null;
+  message?: string;
+  msg?: string;
+  result?: T | null;
+  data?: T | null;
+}
+
+function pickEnvelopeMessage(env: TopviewEnvelope<unknown>): string {
+  return env.message ?? env.msg ?? '';
+}
+
+function pickEnvelopePayload<T>(env: TopviewEnvelope<T>): T | null | undefined {
+  // Prefer the current-docs shape; fall back to the legacy one.
+  return env.result ?? env.data;
 }
 
 function unwrap<T>(
@@ -176,23 +199,25 @@ function unwrap<T>(
     });
   }
   if (env.code !== 0) {
+    const msg = pickEnvelopeMessage(env);
     throw new TopviewClientError({
-      kind: classifyTopviewError(result.status, env.code, env.msg ?? ''),
+      kind: classifyTopviewError(result.status, env.code, msg),
       httpStatus: result.status,
-      message: `${op}: ${env.msg ?? 'unknown error'} (code=${env.code})`,
+      message: `${op}: ${msg || 'unknown error'} (code=${env.code})`,
       code: env.code,
       raw: env,
     });
   }
-  if (env.data === null || env.data === undefined) {
+  const payload = pickEnvelopePayload(env);
+  if (payload === null || payload === undefined) {
     throw new TopviewClientError({
       kind: 'topview_unknown',
       httpStatus: result.status,
-      message: `${op}: code=0 but data is null`,
+      message: `${op}: code=0 but result/data is null`,
       raw: env,
     });
   }
-  return env.data;
+  return payload;
 }
 
 function extractCode(raw: unknown): number | string | undefined {
@@ -221,11 +246,20 @@ export function redactTopviewApiKey(input: string): string {
 // File upload: get upload credential → PUT bytes → return fileId
 // ─────────────────────────────────────────────────────────────────────────
 
+/** TopView accepts `format` as one of a fixed set of file-kind labels on
+ * the upload-credential request. We only ever upload images (ugc-image-1
+ * start-frame output) and audio (vidlab-audio-1 voice-ref output). */
+export type TopviewUploadFormat = 'image' | 'audio' | 'video';
+
 /** Upload a buffer to TopView and return a fileId ref usable in submit calls.
  *
- * TopView's flow is two-step: ask for a presigned URL, PUT the bytes there,
- * then the returned fileId is stable to use. Pass the SAME contentType we
- * PUT with — their file pipeline validates mime on read.
+ * Three-step flow per current docs:
+ *   1. GET /v1/upload/credential?format=<kind> → {fileId, fileName, format, uploadUrl}
+ *   2. PUT bytes to uploadUrl
+ *   3. (optional) GET /v1/upload/check?fileId=<id> to verify
+ *
+ * We skip step 3 — the submit call's own error handling catches a bad
+ * fileId. One less round-trip per variant.
  */
 export async function uploadTopviewFile(input: {
   userId: string;
@@ -234,34 +268,37 @@ export async function uploadTopviewFile(input: {
   buffer: Buffer;
   contentType: string;
   filename: string;
+  /** TopView-side classification of the file. Driven by what we're uploading. */
+  format: TopviewUploadFormat;
   generationJobId?: string;
 }): Promise<{ fileId: string }> {
+  // Step 1: GET credential.
   const credResult = await callProvider<
-    TopviewEnvelope<{ uploadUrl: string; fileId: string; headers?: Record<string, string> }>
+    TopviewEnvelope<{
+      uploadUrl: string;
+      fileId: string;
+      fileName?: string;
+      format?: string;
+    }>
   >({
     userId: input.userId,
     provider: 'topview',
-    url: `${TOPVIEW_BASE_URL}/file/upload_credential`,
-    method: 'POST',
+    url: `${TOPVIEW_BASE_URL}/upload/credential?format=${encodeURIComponent(input.format)}`,
+    method: 'GET',
     headers: authHeaders(input.apiKey, input.uid),
-    body: {
-      fileName: input.filename,
-      contentType: input.contentType,
-    },
-    requestBodyForLog: { fileName: input.filename, contentType: input.contentType },
     timeoutMs: UPLOAD_CRED_TIMEOUT_MS,
     generationJobId: input.generationJobId,
   });
   const cred = unwrap(credResult, 'uploadTopviewFile.credential');
 
+  // Step 2: PUT bytes to S3-style uploadUrl.
   const putRes = await fetch(cred.uploadUrl, {
     method: 'PUT',
     headers: {
       'Content-Type': input.contentType,
-      ...(cred.headers ?? {}),
     },
     // Node 18+ fetch accepts a Buffer as body (Uint8Array under the hood).
-    // Cast through unknown — the lib.dom BodyInit type excludes Buffer.
+    // Cast through unknown — lib.dom BodyInit type excludes Buffer.
     body: input.buffer as unknown as ArrayBuffer,
     signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
   });
@@ -288,6 +325,7 @@ export async function uploadTopviewFileFromUrl(input: {
   sourceUrl: string;
   contentType: string;
   filename: string;
+  format: TopviewUploadFormat;
   generationJobId?: string;
 }): Promise<{ fileId: string }> {
   const res = await fetch(input.sourceUrl, { signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS) });
@@ -307,6 +345,7 @@ export async function uploadTopviewFileFromUrl(input: {
     buffer,
     contentType: input.contentType,
     filename: input.filename,
+    format: input.format,
     generationJobId: input.generationJobId,
   });
 }
@@ -437,7 +476,7 @@ export async function submitTopviewPhotoAvatar(
   const result = await callProvider<TopviewEnvelope<{ taskId: string }>>({
     userId: input.userId,
     provider: 'topview',
-    url: `${TOPVIEW_BASE_URL}/video_avatar/task/submit`,
+    url: `${TOPVIEW_BASE_URL}/photo_avatar/task/submit`,
     method: 'POST',
     headers: authHeaders(input.apiKey, input.uid),
     body,
@@ -463,7 +502,7 @@ export async function queryTopviewPhotoAvatar(input: {
   taskId: string;
   generationJobId?: string;
 }): Promise<TopviewPhotoAvatarTask> {
-  const url = `${TOPVIEW_BASE_URL}/video_avatar/task/query?taskId=${encodeURIComponent(input.taskId)}`;
+  const url = `${TOPVIEW_BASE_URL}/photo_avatar/task/query?taskId=${encodeURIComponent(input.taskId)}`;
   const result = await callProvider<TopviewEnvelope<TopviewPhotoAvatarTask>>({
     userId: input.userId,
     provider: 'topview',
