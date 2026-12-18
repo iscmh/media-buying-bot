@@ -48,7 +48,7 @@ export function RawUgcClient() {
     'Shoulder-length brown hair, light makeup, white t-shirt, soft natural daylight from a window, warm friendly expression, filmed on an iPhone front camera in a plain bedroom.',
   );
   const [script, setScript] = React.useState<string>('');
-  const [modelChoice, setModelChoice] = React.useState<UgcModelChoice>('muse-video-2');
+  const [modelChoice, setModelChoice] = React.useState<UgcModelChoice>('wan-4-preview');
   const [state, setState] = React.useState<JobState>({ kind: 'idle' });
 
   const canSubmit = state.kind === 'idle' || state.kind === 'completed' || state.kind === 'failed';

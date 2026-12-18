@@ -11,6 +11,7 @@
 
 export type UgcModelChoice =
   | 'muse-video-2'
+  | 'wan-4-preview'
   | 'vidlab-video-flash'
   | 'creator-ugc'
   | 'veo-3.1-fast'
@@ -25,10 +26,16 @@ export const UGC_MODEL_OPTIONS: Array<{
   description: string;
 }> = [
   {
-    value: 'muse-video-2',
-    label: 'Meta Muse Video 2 via VidLab (NEW default — SOTA)',
+    value: 'wan-4-preview',
+    label: 'Alibaba Wan 4 Preview via VidLab (NEW — survey-rewards/bizopp friendly)',
     description:
-      '~$1.89 per 60s ($0.03/sec standard tier × 60s + $0.09 image). 30s max per clip at 720p with native synced audio. Meta\'s Dec 2026 model — #1 on Arena text-to-video leaderboard, called "the most natural model for a person speaking to a phone camera." Script embedded in prompt (@Image 1 references persona start-frame); Muse synthesizes its own voice from the prompt dialogue. Chunked at ~75 words / 30s each + ffmpeg trim-end 0.5s + silence-strip @ 1.2s. Voice may drift between clips on multi-clip ads — pure-cost test first.',
+      '~$4.59 per 60s ($0.05/sec @ 720p × 60s + $0.09 image). 45s max per clip (longest of any model — fewer concat seams). Alibaba HappyWan / Black Falcon. No Meta content filter — passes survey-rewards, affiliate, bizopp scripts that Muse blocks. Script 1:1 verbatim, chunked at ~112 words / 45s. Native synced audio. Best choice when Muse keeps hitting content-policy walls.',
+  },
+  {
+    value: 'muse-video-2',
+    label: 'Meta Muse Video 2 via VidLab (SOTA quality, Meta filter)',
+    description:
+      "~$1.89 per 60s ($0.03/sec standard tier × 60s + $0.09 image). 30s max per clip at 720p with native synced audio. Meta's Dec 2026 model — #1 on Arena text-to-video leaderboard. Script embedded in prompt (@Image 1 references persona start-frame). BLOCKS survey-rewards/bizopp scripts via Meta's content filter — use Wan 4 for those. Great for non-bizopp verticals.",
   },
   {
     value: 'topview-avatar4',
