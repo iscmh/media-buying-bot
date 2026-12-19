@@ -2299,22 +2299,117 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
           clipVideoUrls[sub.chunkIndex] = finalUrl;
         }
 
+        // Step 5a.5: VidLab native upscaler 480p → 1080p per clip.
+        // Reuses the same submitVidlabGeneration/pollVidlabGeneration
+        // client. Each 45s @ 480p clip is well under the upscaler's
+        // 60s / 50MB limits. Cost: $0.01/sec × 45s = $0.45 per clip.
+        // On per-clip upscale failure we fall through to the original
+        // 480p URL so one bad upscale doesn't kill the whole ad.
+        const upscaledUrls: string[] = new Array(clipVideoUrls.length);
+        for (let ci = 0; ci < clipVideoUrls.length; ci++) {
+          const sourceUrl = clipVideoUrls[ci]!;
+          try {
+            const upSubmit = await guardedStepRun(
+              step,
+              `upscale-submit-${stepSuffix}-c${ci}`,
+              async () => {
+                const apiKey = resolveVidlabApiKey();
+                const { generation } = await submitVidlabGeneration({
+                  userId,
+                  apiKey,
+                  model: 'vidlab-video-upscaler',
+                  input: {
+                    resolution: '1080p',
+                    duration: WAN_CLIP_SEC,
+                    video: sourceUrl,
+                  },
+                  maxCostUsd: 0.6, // $0.01 × 45s × 1.33 headroom
+                  generationJobId: jobId,
+                });
+                return safeInngestStepReturn({ generationId: generation.id });
+              },
+            );
+            let upUrl: string | null = null;
+            for (let attempt = 0; attempt < CLIP_POLL_MAX_ATTEMPTS; attempt++) {
+              const pollResult = await guardedStepRun(
+                step,
+                `upscale-poll-${stepSuffix}-c${ci}-${attempt}`,
+                async () => {
+                  const apiKey = resolveVidlabApiKey();
+                  try {
+                    const gen = await pollVidlabGeneration({
+                      userId,
+                      apiKey,
+                      generationId: upSubmit.generationId,
+                      waitSeconds: CLIP_POLL_WAIT_SECONDS,
+                      generationJobId: jobId,
+                    });
+                    return safeInngestStepReturn({
+                      status: gen.status,
+                      url: gen.outputs?.[0]?.url ?? null,
+                      errorMessage: gen.error?.message ?? null,
+                    });
+                  } catch (err) {
+                    if (err instanceof VidlabClientError && err.kind === 'vidlab_transient') {
+                      return safeInngestStepReturn({
+                        status: 'running' as const,
+                        url: null as string | null,
+                        errorMessage: null as string | null,
+                      });
+                    }
+                    const message = err instanceof VidlabClientError ? err.message : String(err);
+                    throw new Error(`upscale-poll c${ci}: ${message}`);
+                  }
+                },
+              );
+              if (pollResult.status === 'succeeded' && pollResult.url) {
+                upUrl = pollResult.url;
+                break;
+              }
+              if (pollResult.status === 'failed') {
+                console.warn(
+                  `[polish32-vidlab-variant] v${variantIndex} upscale c${ci} failed: ` +
+                    `${pollResult.errorMessage ?? 'unknown'} — falling back to 480p`,
+                );
+                break;
+              }
+            }
+            upscaledUrls[ci] = upUrl ?? sourceUrl;
+            if (upUrl) {
+              console.log(
+                `[polish32-vidlab-variant] v${variantIndex} upscaled c${ci} 480p → 1080p`,
+              );
+            } else {
+              console.warn(
+                `[polish32-vidlab-variant] v${variantIndex} upscale c${ci} did not complete — using 480p`,
+              );
+            }
+          } catch (err) {
+            console.warn(
+              `[polish32-vidlab-variant] v${variantIndex} upscale c${ci} threw: ` +
+                `${err instanceof Error ? err.message : String(err)} — falling back to 480p`,
+            );
+            upscaledUrls[ci] = sourceUrl;
+          }
+        }
+
         // Step 5b: Download + trim-end 0.5s on interior clips + concat
-        // + silence-strip + upload.
+        // + silence-strip + upload. Uses upscaled URLs where available,
+        // falls back to original 480p for any clip whose upscale failed.
         uploaded = await guardedStepRun(step, `wan-concat-upload-${stepSuffix}`, async () => {
           const bufs: Array<{
             buffer: Buffer;
             trimEnd?: number;
             inputDurationSeconds?: number;
           }> = [];
-          for (let i = 0; i < clipVideoUrls.length; i++) {
-            const url = clipVideoUrls[i]!;
+          for (let i = 0; i < upscaledUrls.length; i++) {
+            const url = upscaledUrls[i]!;
             const res = await fetch(url);
             if (!res.ok) {
               throw new Error(`Download wan clip ${i} failed: HTTP ${res.status}`);
             }
             const buffer = Buffer.from(await res.arrayBuffer());
-            const isLast = i === clipVideoUrls.length - 1;
+            const isLast = i === upscaledUrls.length - 1;
             bufs.push({
               buffer,
               ...(isLast ? {} : { trimEnd: 0.5, inputDurationSeconds: WAN_CLIP_SEC }),
@@ -2576,11 +2671,10 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
         // on each generation's `price_usd` field for the actual spend.
         variantCost = startFrameCostUsd + googleClipCount * 24 * 0.03;
       } else if (modelChoice === 'wan-4-preview') {
-        // Wan 4 Preview on VidLab @ 480p: $0.025/s × 45s per clip × N.
-        // 60s ad = 2 clips × 45s × $0.025 = $2.25 + $0.09 image = ~$2.34.
-        // (Second clip may be shorter than 45s; estimate is upper bound.)
-        // 31.0.65: dropped to 480p for the cost halving.
-        variantCost = startFrameCostUsd + googleClipCount * 45 * 0.025;
+        // Wan 4 Preview @ 480p: $0.025/s × 45s per clip × N.
+        // PLUS VidLab 1080p upscale: $0.01/s × 45s per clip × N (31.0.66).
+        // 60s ad = 2 × 45s × ($0.025 + $0.01) = $3.15 + $0.09 image = ~$3.24.
+        variantCost = startFrameCostUsd + googleClipCount * 45 * (0.025 + 0.01);
       } else {
         const cfg = GOOGLE_MODEL_CONFIG[modelChoice]!;
         variantCost = startFrameCostUsd + googleClipCount * cfg.clipSec * cfg.pricePerSec;
