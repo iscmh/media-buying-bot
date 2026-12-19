@@ -767,43 +767,81 @@ function buildMuseVideoPrompt(
   persona: Polish28VariationEntry['persona'],
   chunkText: string,
 ): string {
+  // Polish-31.0.64: user's UGC direction stack. Replaces the "deadpan
+  // chill" direction (which produced flat, obviously-AI deliveries)
+  // with the 8-section playbook: conversational oversharing tone,
+  // natural voice inflection, imperfect speech, speed variation, eye
+  // movement, micro-expressions, busy hands, real skin. Also front-
+  // loads EXACT character-consistency language so Wan/Muse lock to
+  // @Image 1's face across every chunk instead of regenerating.
   return [
+    `## THE PERSON (lock to @Image 1 — DO NOT drift)`,
+    ``,
+    `The person in this clip is the EXACT SAME ${persona.age_range} ${persona.ethnicity} ${persona.gender} shown in @Image 1 — SAME face, SAME hair, SAME clothing, SAME room, SAME lighting as @Image 1. Match @Image 1's identity pixel-for-pixel across every frame of this clip. Do NOT substitute, do not regenerate the face, do not change hair/outfit/background.`,
+    ``,
+    `Visible pores. Visible blemishes. Uneven skin. Skin that matches the age (${persona.age_range}) — NOT airbrushed, NOT filtered, NOT a Hollywood smooth-skin look. Real human texture.`,
+    ``,
     `## THE SHOT`,
     ``,
-    `A static locked-off selfie-camera talking-head of the EXACT person shown in @Image 1 — a ${persona.age_range} ${persona.ethnicity} ${persona.gender}, ${persona.look}. They hold their phone at arm's length, frame fixed on their face for the entire clip. No zooms, no camera movement, no cutaways, no scene changes, no B-roll inserts, no text overlays. Natural indoor lighting, amateur phone-camera look, 9:16 vertical.`,
+    `Selfie-camera talking-head, phone held at arm's length, 9:16 vertical. Amateur phone-camera framing, slightly off-center, natural indoor lighting (bedroom or living room window light, not studio). Frame stays on her face and upper chest for the whole clip. No cutaways, no scene changes, no B-roll, no text overlays, no camera cuts.`,
     ``,
-    `## THE DELIVERY`,
+    `## THE TONE`,
     ``,
-    `LOW-KEY, deadpan, matter-of-fact — a tired friend casually recording a voice memo between errands, NOT a commercial actor performing. Chill casual UGC voice. Relaxed conversational pace. No dramatic sighs, no audible exhales for effect, no gasps before lines, no long dramatic pauses, no stretched vowels, no rising pitch for emphasis, no awkward hesitations. The voice stays even and casual the entire time, with natural human warmth and intonation but zero theatricality.`,
+    `CONVERSATIONAL — like she's talking to her closest friend, slightly nervous-excited, whispering like a cheeky debrief about a secret. She is NOT presenting, NOT selling, NOT performing for an audience. She is OVERSHARING details as if she's about to drop a piece of gossip only her best friend would hear. Think: the tone of a voice memo sent to one specific person, not a commercial.`,
     ``,
-    `## WHAT THEY SAY`,
+    `## VOICE INFLECTION (this is huge — flat delivery is the instant AI giveaway)`,
     ``,
-    `They say exactly these words, in the deadpan casual voice described above, continuously without dramatic beats:`,
+    `Natural voice inflection throughout: pitch rises at the end of questions, random words get emphasis, volume drops for side comments / asides, speeds up when excited, slows down for the punchline, brief laughs mid-sentence, pauses while gathering thoughts or finding the next word, natural breathing between phrases, small lip smacks, occasional sighs that are genuine not theatrical. People do NOT speak at one volume, one speed, or one pitch — the delivery must vary constantly.`,
+    ``,
+    `## IMPERFECT SPEECH`,
+    ``,
+    `Conversational speech patterns throughout: natural fillers ("um", "like", "wait", "okay so", "right"), self-interruptions, ADHD-brain restarts mid-sentence, unfinished thoughts that trail off, talking over a brief laugh. She is NOT a trained speaker. She stumbles slightly. She course-corrects. This is a Tuesday-afternoon voice memo, not a rehearsed take.`,
+    ``,
+    `## SPEED`,
+    ``,
+    `Regular person filming on a Tuesday — talking fast, sometimes rushed, not annunciating every word carefully. The pacing reflects a real person who has something to say and wants to get it out. Vary rhythm: fast through setup, slow through the key reveals, fast again through the close.`,
+    ``,
+    `## EYES`,
+    ``,
+    `Eyes dart around. She glances away mid-thought (looking up or to the side as she thinks), eyes widen when she's emphasizing something, she looks away and back at the camera when multi-tasking or gathering thoughts. Eye contact with camera is intermittent, not fixed. Real people don't stare into a lens.`,
+    ``,
+    `## FACE (micro-expressions)`,
+    ``,
+    `Micro-expressions throughout: eyebrow raises, lip presses, nose scrunches, half-smile right before she drops a joke (the reaction shows on her face a split second BEFORE the words come out of her mouth). Her face is doing work the whole clip, not just her mouth.`,
+    ``,
+    `## HANDS (busy = real)`,
+    ``,
+    `Busy hands = real person. People are always fidgety on camera. She tucks hair behind her ear, touches her face, gestures with one hand to emphasize points, points at the camera when she's dropping a punchline. Hands never rest flat for more than a few seconds.`,
+    ``,
+    `## WHAT SHE SAYS`,
+    ``,
+    `She says exactly these words, in the conversational nervous-excited oversharing tone described above, with all the voice inflection + imperfect speech + eye darts + micro-expressions + busy hands going at once:`,
     ``,
     `"${chunkText}"`,
     ``,
-    `No filler words added ("so...", "okay...", "y'know?"), no laughter, no "oh my god", no skipping. Just the script said naturally like a real person talking to a friend.`,
+    `Deliver the script verbatim but ADD natural human color on top — the fillers, the pauses, the laughs, the self-interruptions — as if the person is really saying it to a friend right now, on a Tuesday, in her bedroom, slightly rushed because her wife will be home soon.`,
   ].join('\n');
 }
 
 function personaToImagePrompt(persona: Polish28VariationEntry['persona']): string {
-  // Translate our persona spec into the kind of plain-English scene
-  // ugc-image-1 expects. 31.0.43: since direct Talking Video mode on
-  // vidlab-video-flash has NO `prompt` field (only `text` + `accent`
-  // 80-char hint), the START FRAME is the primary channel for seeding
-  // delivery vibe. ugc-image-1 → the generated face / posture / mood
-  // leaks into every frame of the 10s clip, so we pack delivery
-  // directive language into the image prompt: deadpan face, tired-
-  // friend body language, no commercial energy.
+  // Polish-31.0.64: character sheet for ugc-image-1 that acts as the
+  // persona anchor across every video clip. The start-frame image is
+  // what Muse/Wan use as @Image 1 reference to lock identity, so every
+  // detail here propagates — face, skin texture, lighting, framing.
+  // User's playbook: real pores, blemishes, age-matched skin, NO
+  // airbrush. Expression is nervous-excited mid-thought (not deadpan)
+  // so the speaking clip starts from the right energy.
   return (
     `A ${persona.age_range} ${persona.ethnicity} ${persona.gender}, ` +
-    `${persona.look}, holding their phone at arm's length as if about to leave a casual voice memo to a friend, ` +
-    `shot on a phone, selfie framing, ` +
-    `DEADPAN relaxed expression — mouth slightly closed, zero smile, zero frown, slight blank boredom, ` +
-    `tired-friend energy, like someone recording between errands on their couch at 9pm, ` +
-    `NOT a commercial actor, NOT an energetic influencer, NOT performing for the camera, ` +
-    `just a chill real person about to tell you something low-key, ` +
-    `vertical 9:16 aspect, natural indoor lighting, amateur phone-camera look, no professional polish.`
+    `${persona.look}, holding their phone at arm's length as if about to overshare a secret to their closest friend, ` +
+    `shot on a phone, selfie framing, 9:16 vertical, ` +
+    `slightly nervous-excited expression — eyebrows raised a touch, half-smile like she just thought of something, mouth parted as if about to speak, ` +
+    `caught mid-thought the moment before she starts talking, ` +
+    `REAL skin — visible pores, natural blemishes, uneven texture, age-appropriate wrinkles if applicable, NO airbrush, NO filter, NO Hollywood smooth-skin, ` +
+    `natural indoor lighting (bedroom window light or warm lamp — NOT studio, NOT ring light), ` +
+    `amateur phone-camera look with slight softness, ` +
+    `NOT a commercial actor, NOT an energetic influencer, NOT performing, ` +
+    `just a real person about to drop a cheeky debrief to a friend.`
   );
 }
 

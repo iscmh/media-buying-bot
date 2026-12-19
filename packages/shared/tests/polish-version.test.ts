@@ -22,7 +22,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // covered by the existing 28.\d+.\d+ arm above.
   });
 
-  it('is currently 31.0.63 (Polish-31 admin raw-ugc client poll window bumped — "Timed out after 22 min" the user hit was actually the BROWSER\'s polling giving up (264 × 5s = 22min), not the worker; worker was still running on Inngest. Bumped to 360 × 10s = 60min to fit Wan 4\'s 40min per-clip × multi-clip ceiling; also made the error message say "check the History tab, worker may still be running" so the user knows it isn\'t a hard failure)', () => {
+  it("is currently 31.0.64 (Polish-31 UGC prompt stack overhaul per user directive — buildMuseVideoPrompt rewritten with 8-section playbook: conversational nervous-excited oversharing tone, natural voice inflection (pitch/volume/speed variation, breaths, laughs, lip smacks), imperfect speech (fillers, self-interruptions, restarts), speed variation, eye darts, micro-expressions, busy hands, real skin (pores/blemishes/age-matched). personaToImagePrompt updated for real skin + nervous-excited start-frame. Also front-loads EXACT character-identity-lock language so Muse/Wan don't drift across chunks)", () => {
     // The value MUST match packages/shared/src/polish-version.ts.
     // Bumping the constant without updating this pin fails CI —
     // that's the point: a version bump is a deliberate act, not
@@ -32,7 +32,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // 4-key BYOK wall (HeyGen + Nano Banana + Seedance + Google
     // Flow). Older pipelines stay on disk for rollback until PIVOT
     // 4 flips the generate-form default + hides their cards.
-    expect(POLISH_VERSION).toBe('31.0.63');
+    expect(POLISH_VERSION).toBe('31.0.64');
   });
 
   it('POLISH_RELEASE_NAME is a non-empty human-readable slug', () => {
