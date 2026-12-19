@@ -22,7 +22,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // covered by the existing 28.\d+.\d+ arm above.
   });
 
-  it('is currently 31.0.68 (Polish-31 EMERGENCY: upscale step is now OPT-IN via WAN_ENABLE_UPSCALE env var — user hit a 50min stall where VidLab showed all generations complete but worker never advanced past the upscale step; default OFF until we find the stall root cause; user unblocked at 480p output in the meantime)', () => {
+  it('is currently 31.0.69 (Polish-31 upscale re-enabled with hardening — user confirmed 31.0.68 basic generation worked clean, so the stall was likely transient; flipped to opt-OUT via WAN_DISABLE_UPSCALE; bumped per-clip upscale poll ceiling 10 → 20 attempts (20 min per clip); added per-poll status log so next stall is diagnostic; still 480p generation + 1080p upscale target)', () => {
     // The value MUST match packages/shared/src/polish-version.ts.
     // Bumping the constant without updating this pin fails CI —
     // that's the point: a version bump is a deliberate act, not
@@ -32,7 +32,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // 4-key BYOK wall (HeyGen + Nano Banana + Seedance + Google
     // Flow). Older pipelines stay on disk for rollback until PIVOT
     // 4 flips the generate-form default + hides their cards.
-    expect(POLISH_VERSION).toBe('31.0.68');
+    expect(POLISH_VERSION).toBe('31.0.69');
   });
 
   it('POLISH_RELEASE_NAME is a non-empty human-readable slug', () => {

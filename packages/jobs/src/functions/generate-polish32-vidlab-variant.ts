@@ -2324,12 +2324,12 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
         }
 
         // Step 5a.5: VidLab native upscaler 480p → 1080p per clip.
-        // OPT-IN via WAN_ENABLE_UPSCALE env var (default OFF as of
-        // 31.0.68 — user saw a 50min stall where VidLab showed all
-        // generations complete but the worker never advanced past
-        // this step). Set WAN_ENABLE_UPSCALE=true on Vercel to re-
-        // enable once we debug the stall.
-        const upscaleEnabled = process.env.WAN_ENABLE_UPSCALE === 'true';
+        // Default ON as of 31.0.69 (user re-confirmed they want this
+        // after the 31.0.68 emergency opt-in, basic generation ran
+        // clean so the 31.0.67 stall appears to have been a transient
+        // issue not a code bug). Set WAN_DISABLE_UPSCALE=true on
+        // Vercel to kill the upscale if it hangs again.
+        const upscaleEnabled = process.env.WAN_DISABLE_UPSCALE !== 'true';
         const upscaledUrls: string[] = new Array(clipVideoUrls.length);
         if (!upscaleEnabled) {
           console.log(
@@ -2366,7 +2366,12 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
                 },
               );
               let upUrl: string | null = null;
-              for (let attempt = 0; attempt < CLIP_POLL_MAX_ATTEMPTS; attempt++) {
+              // Upscale poll: 20 attempts × 60s = 20min ceiling per clip.
+              // Generous because VidLab's upscaler queue can be slow
+              // during peak. If a single upscale exceeds this, we fall
+              // through to the original 480p URL for THAT clip.
+              const UPSCALE_POLL_MAX = 20;
+              for (let attempt = 0; attempt < UPSCALE_POLL_MAX; attempt++) {
                 const pollResult = await guardedStepRun(
                   step,
                   `upscale-poll-${stepSuffix}-c${ci}-${attempt}`,
@@ -2397,6 +2402,12 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
                       throw new Error(`upscale-poll c${ci}: ${message}`);
                     }
                   },
+                );
+                // Log every poll so if the stall from 31.0.67 reappears
+                // we can see which attempt / status combo was last.
+                console.log(
+                  `[polish32-vidlab-variant] v${variantIndex} upscale c${ci} ` +
+                    `poll #${attempt + 1}/${UPSCALE_POLL_MAX}: status=${pollResult.status}`,
                 );
                 if (pollResult.status === 'succeeded' && pollResult.url) {
                   upUrl = pollResult.url;
