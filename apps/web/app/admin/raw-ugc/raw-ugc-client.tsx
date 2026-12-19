@@ -33,8 +33,12 @@ type JobState =
 const AGE_BUCKETS = ['20s', '30s', '40s', '50s', '60s', '70s'] as const;
 const ETHNICITIES = ['white', 'black', 'hispanic', 'asian', 'middle_eastern', 'mixed'] as const;
 
-const POLL_INTERVAL_MS = 5000;
-const POLL_MAX_ATTEMPTS = 264; // 22 min at 5s each — matches worker ceiling
+const POLL_INTERVAL_MS = 10000;
+// 60 min at 10s each — fits Wan 4 Preview's worst-case 40-min poll per
+// clip × 2 clips (31.0.63 — bumped from 22min after wan preview-queue
+// delays exceeded the old window). History tab preserves the job if
+// the user closes the browser; the worker keeps running on Inngest.
+const POLL_MAX_ATTEMPTS = 360;
 
 type Tab = 'generate' | 'history';
 
@@ -95,7 +99,11 @@ export function RawUgcClient() {
     if (state.attempts >= POLL_MAX_ATTEMPTS) {
       setState({
         kind: 'failed',
-        errorMessage: `Timed out after ${((POLL_MAX_ATTEMPTS * POLL_INTERVAL_MS) / 60000).toFixed(0)} min`,
+        errorMessage:
+          `Browser stopped polling after ${((POLL_MAX_ATTEMPTS * POLL_INTERVAL_MS) / 60000).toFixed(0)} min. ` +
+          `The Inngest worker MAY STILL BE RUNNING — check the History tab in a minute ` +
+          `to see the final result. This isn't a worker failure, just the admin page ` +
+          `giving up its live poll.`,
       });
       return;
     }
