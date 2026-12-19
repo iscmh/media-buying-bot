@@ -2324,12 +2324,15 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
         }
 
         // Step 5a.5: VidLab native upscaler 480p → 1080p per clip.
-        // Default ON as of 31.0.69 (user re-confirmed they want this
-        // after the 31.0.68 emergency opt-in, basic generation ran
-        // clean so the 31.0.67 stall appears to have been a transient
-        // issue not a code bug). Set WAN_DISABLE_UPSCALE=true on
-        // Vercel to kill the upscale if it hangs again.
-        const upscaleEnabled = process.env.WAN_DISABLE_UPSCALE !== 'true';
+        // 31.0.70: FORCED OFF. 31.0.69's "hardened + default on" still
+        // stalled for the user. The problem isn't the poll ceiling or
+        // the opt flag — it's that the upscale step itself causes
+        // Inngest to lose track of or time-out the function run.
+        // Needs a bigger refactor (likely moving the upscale into a
+        // separate downstream Inngest function so the generation
+        // worker stays short). Until then: upscale off, user gets
+        // 480p video reliably.
+        const upscaleEnabled = false;
         const upscaledUrls: string[] = new Array(clipVideoUrls.length);
         if (!upscaleEnabled) {
           console.log(
