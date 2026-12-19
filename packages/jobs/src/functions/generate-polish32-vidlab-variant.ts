@@ -2140,9 +2140,16 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
         // model → permissive content policy (no Meta filter). Escape
         // hatch for survey-rewards / bizopp scripts that Muse blocks.
         //
-        // Pricing on VidLab @ 720p: $0.05/sec. 45s max per call = $2.25
-        // per clip. 60s ad = 2 clips (45+15) = ~$3.00 + $0.09 image.
-        // 2-minute ad = 3 × 45s clips = ~$6.75 + image.
+        // Pricing on VidLab @ 480p: $0.025/sec. 45s max per call = $1.125
+        // per clip. 60s ad = 2 clips (45+15) = ~$1.50 + $0.09 image.
+        // 2-minute ad = 3 × 45s clips = ~$3.38 + image.
+        //
+        // 31.0.65: dropped from 720p → 480p after user confirmed quality
+        // was good at 720p ($2.25/clip) and asked for cheaper. 480p is
+        // half cost and the quality hit is minimal for Meta Reels /
+        // TikTok / Stories (all three platforms recompress uploads to
+        // ~720p regardless of source, and amateur-UGC authenticity
+        // actually benefits from the slightly rougher look).
         //
         // No sanitization, no trigger-splitting, no isolate-mixed chunker
         // needed — Wan's content filter doesn't care about brand+payout
@@ -2150,8 +2157,9 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
         // 45s). Script preserved 1:1 verbatim.
         const WAN_CLIP_SEC = 45;
         const WAN_WORDS_PER_CHUNK = 112; // ~2.5 wps × 45s
-        // $0.05/s × 45s = $2.25/clip. $2.50 ceiling = 11% headroom.
-        const WAN_PER_CLIP_MAX_COST = 2.5;
+        const WAN_RESOLUTION: '480p' | '720p' | '1080p' = '480p';
+        // $0.025/s × 45s = $1.125/clip. $1.25 ceiling = 11% headroom.
+        const WAN_PER_CLIP_MAX_COST = 1.25;
         const WAN_ASPECT: '9:16' | '16:9' = aspectRatio === '16:9' ? '16:9' : '9:16';
 
         // Step 3: chunk script by word count (no safety-aware chunking
@@ -2182,7 +2190,7 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
                 model: 'wan-4-preview',
                 input: {
                   prompt: buildMuseVideoPrompt(entry.persona, chunkText),
-                  resolution: '720p',
+                  resolution: WAN_RESOLUTION,
                   aspect_ratio: WAN_ASPECT,
                   duration: WAN_CLIP_SEC,
                   generate_audio: true,
@@ -2568,10 +2576,11 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
         // on each generation's `price_usd` field for the actual spend.
         variantCost = startFrameCostUsd + googleClipCount * 24 * 0.03;
       } else if (modelChoice === 'wan-4-preview') {
-        // Wan 4 Preview on VidLab @ 720p: $0.05/s × 45s per clip × N.
-        // 60s ad = 2 clips × 45s × $0.05 = $4.50 + $0.09 image = ~$4.59.
+        // Wan 4 Preview on VidLab @ 480p: $0.025/s × 45s per clip × N.
+        // 60s ad = 2 clips × 45s × $0.025 = $2.25 + $0.09 image = ~$2.34.
         // (Second clip may be shorter than 45s; estimate is upper bound.)
-        variantCost = startFrameCostUsd + googleClipCount * 45 * 0.05;
+        // 31.0.65: dropped to 480p for the cost halving.
+        variantCost = startFrameCostUsd + googleClipCount * 45 * 0.025;
       } else {
         const cfg = GOOGLE_MODEL_CONFIG[modelChoice]!;
         variantCost = startFrameCostUsd + googleClipCount * cfg.clipSec * cfg.pricePerSec;

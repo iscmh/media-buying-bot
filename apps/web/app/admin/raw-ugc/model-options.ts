@@ -27,9 +27,9 @@ export const UGC_MODEL_OPTIONS: Array<{
 }> = [
   {
     value: 'wan-4-preview',
-    label: 'Alibaba Wan 4 Preview via VidLab (NEW — survey-rewards/bizopp friendly)',
+    label: 'Alibaba Wan 4 Preview @ 480p (default — best cost/quality for Reels/TikTok)',
     description:
-      '~$4.59 per 60s ($0.05/sec @ 720p × 60s + $0.09 image). 45s max per clip (longest of any model — fewer concat seams). Alibaba HappyWan / Black Falcon. No Meta content filter — passes survey-rewards, affiliate, bizopp scripts that Muse blocks. Script 1:1 verbatim, chunked at ~112 words / 45s. Native synced audio. Best choice when Muse keeps hitting content-policy walls.',
+      '~$2.34 per 60s ($0.025/sec @ 480p × 60s + $0.09 image). 45s max per clip (longest of any model — fewer concat seams). Alibaba HappyWan / Black Falcon. No Meta content filter — passes survey-rewards, affiliate, bizopp scripts that Muse blocks. 480p output is fine for Reels/TikTok/Stories since they recompress uploads anyway, and the slightly softer look reads as authentic UGC. Script 1:1 verbatim, chunked at ~112 words / 45s. Native synced audio.',
   },
   {
     value: 'muse-video-2',
