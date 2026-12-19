@@ -18,7 +18,10 @@ import { functions, inngest } from '@mbb/jobs';
 // 300s gives plenty of headroom without forcing a switch to Inngest's
 // connect mode. dynamic forces per-request execution so Next never
 // tries to cache the Inngest webhook.
-export const maxDuration = 300;
+// 31.0.71: bumped 300 → 800 so the upscale+concat step (which parallel-
+// polls N × VidLab upscale jobs then downloads + ffmpeg concat all in
+// one Inngest step) has headroom. Vercel Pro allows up to 900s.
+export const maxDuration = 800;
 export const dynamic = 'force-dynamic';
 
 export const { GET, POST, PUT } = serve({ client: inngest, functions });

@@ -22,7 +22,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // covered by the existing 28.\d+.\d+ arm above.
   });
 
-  it("is currently 31.0.70 (Polish-31 upscale HARD-DISABLED — 31.0.69's hardening didn't fix the stall, user still saw it. Upscale step itself is causing Inngest to lose track of the function; needs refactor into a separate downstream function. upscaleEnabled = false in code (no env var); user gets reliable 480p output; upscale reinstated after the architectural fix)", () => {
+  it('is currently 31.0.71 (Polish-31 upscale refactored into ONE step — root cause of the stall was the per-clip submit+N×poll step.run calls (~40 Inngest steps per run) overflowing an Inngest/Vercel ceiling. New architecture: single wan-upscale-concat step runs ALL upscales in parallel via Promise.all with an 8min hard timeout per clip, then does download+concat+silence-strip+upload inline. Vercel maxDuration bumped 300→800s to fit. Per-clip upscale failure falls back to 480p source for that clip. Default ON, kill switch WAN_DISABLE_UPSCALE=true)', () => {
     // The value MUST match packages/shared/src/polish-version.ts.
     // Bumping the constant without updating this pin fails CI —
     // that's the point: a version bump is a deliberate act, not
@@ -32,7 +32,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // 4-key BYOK wall (HeyGen + Nano Banana + Seedance + Google
     // Flow). Older pipelines stay on disk for rollback until PIVOT
     // 4 flips the generate-form default + hides their cards.
-    expect(POLISH_VERSION).toBe('31.0.70');
+    expect(POLISH_VERSION).toBe('31.0.71');
   });
 
   it('POLISH_RELEASE_NAME is a non-empty human-readable slug', () => {

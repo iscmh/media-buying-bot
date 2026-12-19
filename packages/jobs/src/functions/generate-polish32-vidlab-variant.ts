@@ -2324,34 +2324,48 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
         }
 
         // Step 5a.5: VidLab native upscaler 480p → 1080p per clip.
-        // 31.0.70: FORCED OFF. 31.0.69's "hardened + default on" still
-        // stalled for the user. The problem isn't the poll ceiling or
-        // the opt flag — it's that the upscale step itself causes
-        // Inngest to lose track of or time-out the function run.
-        // Needs a bigger refactor (likely moving the upscale into a
-        // separate downstream Inngest function so the generation
-        // worker stays short). Until then: upscale off, user gets
-        // 480p video reliably.
-        const upscaleEnabled = false;
-        const upscaledUrls: string[] = new Array(clipVideoUrls.length);
-        if (!upscaleEnabled) {
-          console.log(
-            `[polish32-vidlab-variant] v${variantIndex} upscale SKIPPED ` +
-              `(WAN_ENABLE_UPSCALE != 'true') — using 480p originals`,
-          );
-          for (let ci = 0; ci < clipVideoUrls.length; ci++) {
-            upscaledUrls[ci] = clipVideoUrls[ci]!;
-          }
-        } else
-          for (let ci = 0; ci < clipVideoUrls.length; ci++) {
-            const sourceUrl = clipVideoUrls[ci]!;
-            const clipDuration = (chunks.durations as number[])[ci]!;
-            try {
-              const upSubmit = await guardedStepRun(
-                step,
-                `upscale-submit-${stepSuffix}-c${ci}`,
-                async () => {
-                  const apiKey = resolveVidlabApiKey();
+        // Default ON in 31.0.71 with a real architectural fix: the
+        // entire upscale phase now runs as PART OF the concat step
+        // (single step.run), with parallel upscale polling via
+        // Promise.all. Previously each clip's submit + N polls were
+        // separate step.run calls, piling up 40+ steps per function
+        // run which was overflowing an Inngest/Vercel ceiling and
+        // leaving the function stuck.
+        // Step 5b: Upscale (parallel) + download + concat + silence-strip
+        // + upload, ALL in ONE guardedStepRun so Inngest only sees a
+        // single HTTP invocation for this phase. Previously each clip's
+        // upscale submit + N polls were separate step.run calls, piling
+        // up ~40 steps per function run which overflowed an Inngest/
+        // Vercel ceiling and left the function hung without erroring.
+        //
+        // Internal timeline (worst case):
+        //   N × upscale submit (~1-2s each, parallel) +
+        //   N × upscale poll (parallel, ~2-5min total elapsed via
+        //       waitSeconds=30 long-poll × up to 10 loops) +
+        //   N × download (parallel, ~1-5s each) +
+        //   ffmpeg concat (~5-20s) +
+        //   silence-strip (~5-15s) +
+        //   Supabase upload (~1-5s)
+        //
+        // Vercel maxDuration bumped to 800s in 31.0.71 to fit this.
+        // Per-clip upscale failure falls back to the 480p source for
+        // that clip — the rest of the ad still gets 1080p.
+        const upscaleEnabled = process.env.WAN_DISABLE_UPSCALE !== 'true';
+        uploaded = await guardedStepRun(step, `wan-upscale-concat-${stepSuffix}`, async () => {
+          const apiKey = resolveVidlabApiKey();
+
+          // Upscale pass — parallel across all clips.
+          const upscaledUrls: string[] = new Array(clipVideoUrls.length);
+          if (!upscaleEnabled) {
+            console.log(
+              `[polish32-vidlab-variant] v${variantIndex} upscale SKIPPED (WAN_DISABLE_UPSCALE=true)`,
+            );
+            for (let i = 0; i < clipVideoUrls.length; i++) upscaledUrls[i] = clipVideoUrls[i]!;
+          } else {
+            await Promise.all(
+              clipVideoUrls.map(async (sourceUrl, ci) => {
+                const clipDuration = (chunks.durations as number[])[ci]!;
+                try {
                   const { generation } = await submitVidlabGeneration({
                     userId,
                     apiKey,
@@ -2361,92 +2375,62 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
                       duration: clipDuration,
                       video: sourceUrl,
                     },
-                    // $0.01/s × duration × 1.3 headroom, floor $0.10
                     maxCostUsd: Math.max(0.1, clipDuration * 0.01 * 1.3),
                     generationJobId: jobId,
                   });
-                  return safeInngestStepReturn({ generationId: generation.id });
-                },
-              );
-              let upUrl: string | null = null;
-              // Upscale poll: 20 attempts × 60s = 20min ceiling per clip.
-              // Generous because VidLab's upscaler queue can be slow
-              // during peak. If a single upscale exceeds this, we fall
-              // through to the original 480p URL for THAT clip.
-              const UPSCALE_POLL_MAX = 20;
-              for (let attempt = 0; attempt < UPSCALE_POLL_MAX; attempt++) {
-                const pollResult = await guardedStepRun(
-                  step,
-                  `upscale-poll-${stepSuffix}-c${ci}-${attempt}`,
-                  async () => {
-                    const apiKey = resolveVidlabApiKey();
+                  const upscaleStartMs = Date.now();
+                  const UPSCALE_HARD_TIMEOUT_MS = 8 * 60 * 1000; // 8 min per clip
+                  while (Date.now() - upscaleStartMs < UPSCALE_HARD_TIMEOUT_MS) {
                     try {
                       const gen = await pollVidlabGeneration({
                         userId,
                         apiKey,
-                        generationId: upSubmit.generationId,
-                        waitSeconds: CLIP_POLL_WAIT_SECONDS,
+                        generationId: generation.id,
+                        waitSeconds: 30,
                         generationJobId: jobId,
                       });
-                      return safeInngestStepReturn({
-                        status: gen.status,
-                        url: gen.outputs?.[0]?.url ?? null,
-                        errorMessage: gen.error?.message ?? null,
-                      });
-                    } catch (err) {
-                      if (err instanceof VidlabClientError && err.kind === 'vidlab_transient') {
-                        return safeInngestStepReturn({
-                          status: 'running' as const,
-                          url: null as string | null,
-                          errorMessage: null as string | null,
-                        });
+                      if (gen.status === 'succeeded' && gen.outputs?.[0]?.url) {
+                        upscaledUrls[ci] = gen.outputs[0].url;
+                        console.log(
+                          `[polish32-vidlab-variant] v${variantIndex} upscaled c${ci} 480p → 1080p`,
+                        );
+                        return;
                       }
-                      const message = err instanceof VidlabClientError ? err.message : String(err);
-                      throw new Error(`upscale-poll c${ci}: ${message}`);
+                      if (gen.status === 'failed') {
+                        console.warn(
+                          `[polish32-vidlab-variant] v${variantIndex} upscale c${ci} failed: ` +
+                            `${gen.error?.message ?? 'unknown'} — falling back to 480p`,
+                        );
+                        upscaledUrls[ci] = sourceUrl;
+                        return;
+                      }
+                      // queued | running — continue
+                    } catch (pollErr) {
+                      if (
+                        pollErr instanceof VidlabClientError &&
+                        pollErr.kind === 'vidlab_transient'
+                      ) {
+                        // transient — retry the poll
+                        continue;
+                      }
+                      throw pollErr;
                     }
-                  },
-                );
-                // Log every poll so if the stall from 31.0.67 reappears
-                // we can see which attempt / status combo was last.
-                console.log(
-                  `[polish32-vidlab-variant] v${variantIndex} upscale c${ci} ` +
-                    `poll #${attempt + 1}/${UPSCALE_POLL_MAX}: status=${pollResult.status}`,
-                );
-                if (pollResult.status === 'succeeded' && pollResult.url) {
-                  upUrl = pollResult.url;
-                  break;
-                }
-                if (pollResult.status === 'failed') {
+                  }
                   console.warn(
-                    `[polish32-vidlab-variant] v${variantIndex} upscale c${ci} failed: ` +
-                      `${pollResult.errorMessage ?? 'unknown'} — falling back to 480p`,
+                    `[polish32-vidlab-variant] v${variantIndex} upscale c${ci} timed out after ` +
+                      `${UPSCALE_HARD_TIMEOUT_MS / 60000}min — falling back to 480p`,
                   );
-                  break;
+                  upscaledUrls[ci] = sourceUrl;
+                } catch (err) {
+                  console.warn(
+                    `[polish32-vidlab-variant] v${variantIndex} upscale c${ci} threw: ` +
+                      `${err instanceof Error ? err.message : String(err)} — falling back to 480p`,
+                  );
+                  upscaledUrls[ci] = sourceUrl;
                 }
-              }
-              upscaledUrls[ci] = upUrl ?? sourceUrl;
-              if (upUrl) {
-                console.log(
-                  `[polish32-vidlab-variant] v${variantIndex} upscaled c${ci} 480p → 1080p`,
-                );
-              } else {
-                console.warn(
-                  `[polish32-vidlab-variant] v${variantIndex} upscale c${ci} did not complete — using 480p`,
-                );
-              }
-            } catch (err) {
-              console.warn(
-                `[polish32-vidlab-variant] v${variantIndex} upscale c${ci} threw: ` +
-                  `${err instanceof Error ? err.message : String(err)} — falling back to 480p`,
-              );
-              upscaledUrls[ci] = sourceUrl;
-            }
+              }),
+            );
           }
-
-        // Step 5b: Download + trim-end 0.5s on interior clips + concat
-        // + silence-strip + upload. Uses upscaled URLs where available,
-        // falls back to original 480p for any clip whose upscale failed.
-        uploaded = await guardedStepRun(step, `wan-concat-upload-${stepSuffix}`, async () => {
           const bufs: Array<{
             buffer: Buffer;
             trimEnd?: number;
