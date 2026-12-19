@@ -22,7 +22,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // covered by the existing 28.\d+.\d+ arm above.
   });
 
-  it('is currently 31.0.66 (Polish-31 VidLab native upscaler post-step on Wan branch — each 480p 45s clip submitted to vidlab-video-upscaler @ 1080p for $0.01/s before concat; per-clip upscale failure falls back to 480p original for that clip only; no new client needed since VidLab upscaler lives on /v1/generations like our other VidLab models; 60s ad: $2.34 → $3.24, but every variant now delivers 1080p output to Meta Ads instead of 480p)', () => {
+  it('is currently 31.0.67 (Polish-31 Wan variable per-clip durations — generation + upscale + ffmpeg all now use duration sized to actual chunk word count instead of hardcoded 45s; ~0.4s/word + 2s padding, clamped to Wan 4-45s range; short tail clips cost a fraction of what they used to; 60s ad ~$1.44 instead of $3.24)', () => {
     // The value MUST match packages/shared/src/polish-version.ts.
     // Bumping the constant without updating this pin fails CI —
     // that's the point: a version bump is a deliberate act, not
@@ -32,7 +32,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // 4-key BYOK wall (HeyGen + Nano Banana + Seedance + Google
     // Flow). Older pipelines stay on disk for rollback until PIVOT
     // 4 flips the generate-form default + hides their cards.
-    expect(POLISH_VERSION).toBe('31.0.66');
+    expect(POLISH_VERSION).toBe('31.0.67');
   });
 
   it('POLISH_RELEASE_NAME is a non-empty human-readable slug', () => {

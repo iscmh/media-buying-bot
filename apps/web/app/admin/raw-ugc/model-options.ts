@@ -29,7 +29,7 @@ export const UGC_MODEL_OPTIONS: Array<{
     value: 'wan-4-preview',
     label: 'Alibaba Wan 4 Preview @ 480p → 1080p upscale (default)',
     description:
-      "~$3.24 per 60s ($0.025/sec @ 480p generation + $0.01/sec VidLab 1080p upscale + $0.09 image). 45s max per clip. Alibaba HappyWan / Black Falcon — no Meta content filter so survey-rewards/affiliate/bizopp scripts pass. Each clip is generated at cheap 480p then upscaled in-pipeline via VidLab's native 1080p upscaler before concat. Per-clip upscale failures fall back to the original 480p for that one clip.",
+      '~$1.44-$2.20 per 60s depending on script length (Wan 480p $0.025/sec + VidLab 1080p upscale $0.01/sec, both billed per actual clip duration). 45s max per clip. Alibaba HappyWan / Black Falcon — no Meta content filter so survey-rewards/affiliate/bizopp scripts pass. Per-clip durations now sized to actual speech content (~0.4s/word + 2s padding) instead of hardcoded 45s — short tail clips cost a fraction of what they used to. Per-clip upscale failures fall back to the original 480p for that one clip.',
   },
   {
     value: 'muse-video-2',

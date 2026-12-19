@@ -2155,12 +2155,24 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
         // needed — Wan's content filter doesn't care about brand+payout
         // combos. Uses plain word-count chunker at 112 words (~2.5 wps ×
         // 45s). Script preserved 1:1 verbatim.
-        const WAN_CLIP_SEC = 45;
+        // Polish-31.0.67: variable per-clip durations sized to actual
+        // word count. Previously every clip was hardcoded 45s regardless
+        // of content, so a chunk with 15 words of script still paid
+        // for 45s of generation (30s of near-silence padding the end).
+        // Now: 2.5 wps speaking rate + 2s breathing padding, clamped
+        // to Wan's 4-45s range. Example: 15 words → 8s, 50 words → 22s,
+        // 112 words (chunk cap) → 45s.
+        const WAN_MIN_SEC = 4;
+        const WAN_MAX_SEC = 45;
         const WAN_WORDS_PER_CHUNK = 112; // ~2.5 wps × 45s
         const WAN_RESOLUTION: '480p' | '720p' | '1080p' = '480p';
-        // $0.025/s × 45s = $1.125/clip. $1.25 ceiling = 11% headroom.
-        const WAN_PER_CLIP_MAX_COST = 1.25;
         const WAN_ASPECT: '9:16' | '16:9' = aspectRatio === '16:9' ? '16:9' : '9:16';
+        const durationForChunk = (text: string): number => {
+          const words = text.split(/\s+/).filter(Boolean).length;
+          // 2.5 wps = 0.4s/word; add 2s padding for natural pauses.
+          const raw = Math.ceil(words / 2.5) + 2;
+          return Math.max(WAN_MIN_SEC, Math.min(WAN_MAX_SEC, raw));
+        };
 
         // Step 3: chunk script by word count (no safety-aware chunking
         // needed since Wan doesn't enforce Meta-style filters).
@@ -2169,18 +2181,30 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
           if (split.length === 0) {
             throw new Error(`variant ${variantIndex} script empty after chunking`);
           }
-          return safeInngestStepReturn({ chunks: split, count: split.length });
+          const durations = split.map(durationForChunk);
+          return safeInngestStepReturn({
+            chunks: split,
+            durations,
+            count: split.length,
+          });
         });
         googleClipCount = chunks.count;
         console.log(
           `[polish32-vidlab-variant] v${variantIndex} wan-4-preview chunked into ` +
-            `${chunks.count} × ${WAN_CLIP_SEC}s clips`,
+            `${chunks.count} clips: ` +
+            (chunks.durations as number[]).map((d: number, i: number) => `#${i}=${d}s`).join(', '),
         );
 
-        // Step 4: Submit all chunks in parallel.
+        // Step 4: Submit all chunks in parallel. Each clip gets its
+        // own duration (chunks.durations[ci]) sized to the chunk's
+        // actual speech length. max_cost_usd scales per clip.
         const clipSubmits: Array<{ chunkIndex: number; generationId: string }> = [];
         for (let ci = 0; ci < chunks.chunks.length; ci++) {
           const chunkText = chunks.chunks[ci]!;
+          const clipDuration = (chunks.durations as number[])[ci]!;
+          // $0.025/s × clipDuration × 1.15 headroom, floor at $0.15
+          // so short clips don't under-run Wan's minimum quote jitter.
+          const perClipMaxCost = Math.max(0.15, clipDuration * 0.025 * 1.15);
           const sub = await guardedStepRun(step, `submit-wan-${stepSuffix}-c${ci}`, async () => {
             const apiKey = resolveVidlabApiKey();
             try {
@@ -2192,12 +2216,12 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
                   prompt: buildMuseVideoPrompt(entry.persona, chunkText),
                   resolution: WAN_RESOLUTION,
                   aspect_ratio: WAN_ASPECT,
-                  duration: WAN_CLIP_SEC,
+                  duration: clipDuration,
                   generate_audio: true,
                   images: [startFrameUrl],
                   image_mode: 'reference',
                 },
-                maxCostUsd: WAN_PER_CLIP_MAX_COST,
+                maxCostUsd: perClipMaxCost,
                 generationJobId: jobId,
               });
               return safeInngestStepReturn({
@@ -2308,6 +2332,7 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
         const upscaledUrls: string[] = new Array(clipVideoUrls.length);
         for (let ci = 0; ci < clipVideoUrls.length; ci++) {
           const sourceUrl = clipVideoUrls[ci]!;
+          const clipDuration = (chunks.durations as number[])[ci]!;
           try {
             const upSubmit = await guardedStepRun(
               step,
@@ -2320,10 +2345,11 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
                   model: 'vidlab-video-upscaler',
                   input: {
                     resolution: '1080p',
-                    duration: WAN_CLIP_SEC,
+                    duration: clipDuration,
                     video: sourceUrl,
                   },
-                  maxCostUsd: 0.6, // $0.01 × 45s × 1.33 headroom
+                  // $0.01/s × duration × 1.3 headroom, floor $0.10
+                  maxCostUsd: Math.max(0.1, clipDuration * 0.01 * 1.3),
                   generationJobId: jobId,
                 });
                 return safeInngestStepReturn({ generationId: generation.id });
@@ -2410,9 +2436,13 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
             }
             const buffer = Buffer.from(await res.arrayBuffer());
             const isLast = i === upscaledUrls.length - 1;
+            const clipDuration = (chunks.durations as number[])[i]!;
+            // Don't trim off clips shorter than 4s — would under-run
+            // Wan's 4s minimum and ffmpeg would spit silence.
+            const shouldTrim = !isLast && clipDuration >= 6;
             bufs.push({
               buffer,
-              ...(isLast ? {} : { trimEnd: 0.5, inputDurationSeconds: WAN_CLIP_SEC }),
+              ...(shouldTrim ? { trimEnd: 0.5, inputDurationSeconds: clipDuration } : {}),
             });
           }
           const concat = await trimAndConcatVideos(bufs);
@@ -2671,10 +2701,12 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
         // on each generation's `price_usd` field for the actual spend.
         variantCost = startFrameCostUsd + googleClipCount * 24 * 0.03;
       } else if (modelChoice === 'wan-4-preview') {
-        // Wan 4 Preview @ 480p: $0.025/s × 45s per clip × N.
-        // PLUS VidLab 1080p upscale: $0.01/s × 45s per clip × N (31.0.66).
-        // 60s ad = 2 × 45s × ($0.025 + $0.01) = $3.15 + $0.09 image = ~$3.24.
-        variantCost = startFrameCostUsd + googleClipCount * 45 * (0.025 + 0.01);
+        // Wan 4 Preview @ 480p ($0.025/s) + VidLab 1080p upscale ($0.01/s).
+        // Per-clip durations are now variable (31.0.67) — sized to actual
+        // speech content instead of hardcoded 45s. Real billing comes
+        // back on each generation's price_usd field. Rough estimate:
+        // assume mean 24s/clip (mix of full-length + short tail clips).
+        variantCost = startFrameCostUsd + googleClipCount * 24 * (0.025 + 0.01);
       } else {
         const cfg = GOOGLE_MODEL_CONFIG[modelChoice]!;
         variantCost = startFrameCostUsd + googleClipCount * cfg.clipSec * cfg.pricePerSec;
