@@ -19,40 +19,16 @@ const RESPONSE_BODY_EXCERPT_BYTES = 2048;
  */
 export async function logAiProviderApiCall(input: {
   userId: string;
-  // Polish-20 Commit 5: 'elevenlabs' + 'tavus' removed from the
-  // caller-facing union. Historical audit rows with those values
-  // still exist in the DB; the pg enum is unchanged. 'kling' is
-  // retained because the shared Replicate helpers (concat / lipsync
-  // / audio-trim / frame-extract) still tag their audit rows with
-  // it — Replicate BYOK keys are stored under the 'kling' name.
-  provider:
-    | 'gemini'
-    | 'claude'
-    | 'kie_ai'
-    | 'heygen'
-    | 'arcads'
-    | 'creatify'
-    | 'kling'
-    | 'replicate'
-    | 'openai'
-    // Polish-21: Hedra Character 3 image-to-talking-avatar audit tag.
-    | 'hedra'
-    // Polish-21.0.4 hotfix: ElevenLabs TTS BYOK audit tag.
-    | 'elevenlabs'
-    // Polish-23 Commit 1: WaveSpeedAI Higgsfield Soul audit tag.
-    | 'wavespeed_ai'
-    // Polish-25 Commit 1: MakeUGC pay-per-video UGC ad generator audit tag.
-    | 'makeugc'
-    // Polish-29.0.1 Commit 110: useapi.net proxy audit tag. One
-    // bearer-token surface across every credit-costed model.
-    | 'useapi_net'
-    // Polish-31 PIVOT: VidLab unified API audit tag. Single bearer
-    // key fronting every top image/video/audio model + their Systems.
-    | 'vidlab'
-    // Polish-31.0.45: TopView photo-avatar API audit tag — alternative
-    // to VidLab 1.5 after /v1/system-runs got paused. One submit →
-    // 120s talking-head via api.topview.ai/v1.
-    | 'topview';
+  // Polish-31.0.72 full-refactor: narrowed to only the live providers.
+  // The DB-side pg enum retains every legacy value (heygen / makeugc /
+  // hedra / elevenlabs / wavespeed_ai / arcads / creatify / topview /
+  // useapi_net / tavus / kie_ai / replicate) for historical audit rows;
+  // migrating the enum is risky, so only the TypeScript parameter is
+  // narrowed. 'kling' is retained because the shared Replicate helpers
+  // (concat / lipsync / audio-trim / frame-extract) still tag their
+  // audit rows with it — Replicate BYOK keys are stored under the
+  // 'kling' name.
+  provider: 'gemini' | 'claude' | 'kling' | 'openai' | 'vidlab';
   endpoint: string;
   method: string;
   requestBody?: Record<string, unknown>;

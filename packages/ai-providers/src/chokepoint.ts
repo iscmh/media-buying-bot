@@ -23,55 +23,16 @@ import { logAiProviderApiCall } from '@mbb/db';
  * partial successes without crashing the whole function.
  */
 
-// Polish-20 Commit 4: elevenlabs removed with the legacy pipelines
-// that used it. The 'kling' name is retained because it's the label
-// under which the Replicate BYOK key is stored (tool_connections
-// records) — the shared Replicate helpers (concat / lipsync / audio-
-// trim / frame-extract) still tag their chokepoint audit rows with
-// it. Do NOT rename this without a schema migration.
-export type ProviderName =
-  | 'gemini'
-  | 'claude'
-  | 'kie_ai'
-  | 'heygen'
-  | 'arcads'
-  | 'creatify'
-  | 'kling'
-  | 'replicate'
-  | 'openai'
-  // Polish-21: Hedra Character 3 image-to-talking-avatar.
-  | 'hedra'
-  // Polish-21.0.4 hotfix: ElevenLabs TTS BYOK. Re-added after
-  // Polish-20 Commit 4 removed it — see AIProviderName JSDoc for
-  // the ElevenLabs-as-Hedra-audio-source architecture rationale.
-  | 'elevenlabs'
-  // Polish-23 Commit 1: WaveSpeedAI-hosted Higgsfield Soul
-  // image-to-image endpoint. Reference-image seed for the
-  // Polish-23 kie.ai Veo 3.1 Lite pipeline.
-  | 'wavespeed_ai'
-  // Polish-25 Commit 1: MakeUGC pay-per-video UGC ad generator.
-  // Replaces the Polish-24 HeyGen pivot after avatar-quality
-  // rejection. Auth via X-Api-Key on app.makeugc.ai/api/platform.
-  | 'makeugc'
-  // Polish-29.0.0 Commit 110: useapi.net multi-service proxy.
-  // Powers the credit-cost side of the pricing (Seedance /
-  // Kling / Nano Banana / Veo / Runway / PixVerse / MiniMax /
-  // Dreamina / Google Flow) via a single bearer-token surface
-  // over api.useapi.net/v1.
-  | 'useapi_net'
-  // Polish-31 PIVOT: VidLab unified API. One key, one balance,
-  // every top image/video/audio model + their "Systems" (Creator
-  // UGC, Drama Ad, App Ad, …). Replaces our HeyGen Avatar IV +
-  // Nano Banana + Seedance + Google Flow BYOK stack with one
-  // bearer-token surface over vidlab.ai/v1.
-  | 'vidlab'
-  // Polish-31.0.45: TopView (topview.ai) photo-avatar API —
-  // alternative to VidLab 1.5 after /v1/system-runs got paused.
-  // One submit builds a full 120s talking-head from a persona
-  // image + voiceId + verbatim ttsText. ~$0.53–$1.44 per 60s at
-  // Avatar 4 rates. Auth via Authorization: Bearer <API_KEY>
-  // plus a Topview-Uid header. api.topview.ai/v1.
-  | 'topview';
+// Polish-31.0.72 full-refactor: narrowed to only the providers the
+// live chokepoint callers still tag with. 'kling' is retained because
+// it's the label under which the Replicate BYOK key is stored
+// (tool_connections rows) — the shared Replicate helpers (concat /
+// lipsync / audio-trim / frame-extract) still tag their chokepoint
+// audit rows with it. Do NOT rename this without a schema migration.
+// The DB-side pg enum retains legacy values for historical audit rows;
+// see packages/db/src/ai-provider-log.ts for the TypeScript narrowing
+// story.
+export type ProviderName = 'gemini' | 'claude' | 'kling' | 'openai' | 'vidlab';
 
 export interface CallProviderInput {
   userId: string;

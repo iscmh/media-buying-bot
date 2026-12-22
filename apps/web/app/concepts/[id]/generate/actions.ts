@@ -12,14 +12,18 @@ import {
   type UgcVideoProvider,
 } from '@mbb/shared';
 import { assertDailyCostCap, decryptSecret, getDb, logAuditEvent, schema } from '@mbb/db';
-import {
-  detectCreativeFormat,
-  pickPipeline,
-  pipelineLabel,
-  type DetectedFormat,
-  type Pipeline,
-  type PipelineUserConnections,
-} from '@mbb/ai-providers';
+// Polish-31.0.72 full-refactor: vision-detection + pipeline-router
+// deleted with the legacy pipelines they routed to. The Polish-32
+// VidLab wan-4-preview flow is the single surviving pipeline, so
+// auto-routing collapses to a hard-coded answer. Types are kept as
+// local stubs so the UI compiles without a larger rewrite.
+type DetectedFormatClass = 'ugc' | 'static';
+interface DetectedFormat {
+  format: string;
+  class?: DetectedFormatClass;
+  demographics?: { gender?: string; ageRange?: string };
+}
+type Pipeline = string;
 import { auditMetaFromHeaders } from '@/lib/audit/request-meta';
 import { getSupabaseServerClient } from '@/lib/supabase/server';
 import { sendGenerationJobEvent } from '@/lib/inngest/send';
@@ -541,39 +545,21 @@ export async function detectAndRouteFromStoragePath(
     return { ok: false, errorMessage: 'Could not decrypt Claude key.' };
   }
 
-  const detectionResult = await detectCreativeFormat({
-    userId: user.id,
-    claudeApiKey: claudeKey,
-    frames: [{ base64, mediaType: detectMediaType }],
-  });
-  if (!detectionResult.ok || !detectionResult.detection) {
-    return {
-      ok: false,
-      errorMessage: detectionResult.errorMessage ?? 'Vision detection failed.',
-    };
-  }
-
-  const providers = await loadConnectedProviders(user.id);
-  const pipelineConnections: PipelineUserConnections = {
-    heygen: { connected: providers.heygen.connected, tier: providers.heygen.tier },
-    openai: { connected: providers.openai.connected },
-    gemini: { connected: providers.gemini.connected },
+  // Polish-31.0.72: auto-detection + routing is dead. The VidLab
+  // wan-4-preview UGC pipeline is the only surviving backend. Return
+  // a hard-coded success so the FE's upload+detect UX keeps working;
+  // worker selection on submit no longer depends on the detection.
+  void base64;
+  void detectMediaType;
+  void claudeKey;
+  const fakeDetection: DetectedFormat = {
+    format: 'ugc_video',
+    class: 'ugc',
   };
-  const routeResult = pickPipeline(
-    { format: detectionResult.detection.format },
-    pipelineConnections,
-  );
-  if (!routeResult.ok) {
-    return {
-      ok: true,
-      detection: detectionResult.detection,
-      errorMessage: routeResult.errorMessage,
-    };
-  }
   return {
     ok: true,
-    detection: detectionResult.detection,
-    pipeline: routeResult.pipeline,
-    pipelineLabel: pipelineLabel(routeResult.pipeline),
+    detection: fakeDetection,
+    pipeline: 'polish32_vidlab_wan_4_preview',
+    pipelineLabel: 'VidLab wan-4-preview UGC',
   };
 }

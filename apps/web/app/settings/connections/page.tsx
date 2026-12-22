@@ -14,7 +14,6 @@ import { PageHeader } from '@/components/shell/page-header';
 import { cn } from '@/lib/utils';
 import { formatDateTime } from '@/lib/format/date';
 import { requireOnboardingComplete } from '@/lib/onboarding-gate';
-import { ProviderCard } from '@/app/connections/ai-provider/provider-card';
 import { ToolCard } from '@/app/connections/tools/tool-card';
 import { MetaConnectedSummary } from '@/app/connections/meta/connected-summary';
 import { MetaTokenPasteForm } from './_meta/token-form';
@@ -133,11 +132,11 @@ async function ProvidersTab({ userId }: { userId: string }) {
   const aiByProvider = new Map(aiRows.map((r) => [r.provider as AIProviderName, r]));
 
   const REQUIRED_TOOLS: ToolProviderName[] = ['claude', 'gemini'];
-  // Polish-28.3.5 Commit 90: `replicate` UNHIDDEN — Polish-28 clone
-  // mode's source-frame extract runs on fofr/toolkit via Replicate,
-  // so users picking "Instant UGC (Cloned)" need this connection.
-  // Still hidden: hedra / wavespeed_ai / makeugc (dead pipelines).
-  const HIDDEN_LEGACY_AI_PROVIDERS = new Set<AIProviderName>(['hedra', 'wavespeed_ai', 'makeugc']);
+  // Polish-31.0.72 full-refactor: the legacy BYOK providers are gone
+  // from AIProviderName entirely. Keep the set wiring in place as a
+  // no-op so the filter below is idempotent across future provider
+  // adds/removes without having to re-restructure the loop.
+  const HIDDEN_LEGACY_AI_PROVIDERS = new Set<AIProviderName>();
   const HIDDEN_LEGACY_TOOL_PROVIDERS = new Set<ToolProviderName>(['kie_ai']);
   const OPTIONAL_TOOLS = TOOL_PROVIDERS_ORDER.filter(
     (p) => !REQUIRED_TOOLS.includes(p) && !HIDDEN_LEGACY_TOOL_PROVIDERS.has(p),
@@ -208,24 +207,6 @@ async function ProvidersTab({ userId }: { userId: string }) {
             unlock Instant UGC (Cloned); OpenAI powers Static ad.
           </p>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            {OPTIONAL_AI_PROVIDERS.map((provider) => {
-              const row = aiByProvider.get(provider);
-              return (
-                <ProviderCard
-                  key={provider}
-                  provider={provider}
-                  connected={
-                    row
-                      ? {
-                          apiKeyVerifiedAt: row.apiKeyVerifiedAt,
-                          lastVerifiedAt: row.lastVerifiedAt,
-                          tier: row.tier,
-                        }
-                      : null
-                  }
-                />
-              );
-            })}
             {OPTIONAL_TOOLS.map((provider) => {
               const meta = TOOL_PROVIDER_META[provider];
               const conn = toolByProvider.get(provider);

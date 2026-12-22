@@ -22,7 +22,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // covered by the existing 28.\d+.\d+ arm above.
   });
 
-  it('is currently 31.0.71 (Polish-31 upscale refactored into ONE step — root cause of the stall was the per-clip submit+N×poll step.run calls (~40 Inngest steps per run) overflowing an Inngest/Vercel ceiling. New architecture: single wan-upscale-concat step runs ALL upscales in parallel via Promise.all with an 8min hard timeout per clip, then does download+concat+silence-strip+upload inline. Vercel maxDuration bumped 300→800s to fit. Per-clip upscale failure falls back to 480p source for that clip. Default ON, kill switch WAN_DISABLE_UPSCALE=true)', () => {
+  it('is currently 31.0.72 (Polish-31 full refactor — dead-code delete pass: legacy BYOK pipelines (HeyGen/MakeUGC/Hedra/ElevenLabs/WaveSpeedAI/Arcads/Creatify/useapi.net/Topview) stripped from the codebase. VidLab wan-4-preview is the single surviving UGC pipeline; AIProviderName narrowed to openai|replicate; registry trimmed to the two live BYOK providers; raw-ugc admin picker narrowed to one model; polish23/25/26/28*/29*/30*/31-heygen-video workers and their helper libs/tests deleted. DB-side pg enum retains legacy provider values for historical audit rows.)', () => {
     // The value MUST match packages/shared/src/polish-version.ts.
     // Bumping the constant without updating this pin fails CI —
     // that's the point: a version bump is a deliberate act, not
@@ -32,7 +32,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // 4-key BYOK wall (HeyGen + Nano Banana + Seedance + Google
     // Flow). Older pipelines stay on disk for rollback until PIVOT
     // 4 flips the generate-form default + hides their cards.
-    expect(POLISH_VERSION).toBe('31.0.71');
+    expect(POLISH_VERSION).toBe('31.0.72');
   });
 
   it('POLISH_RELEASE_NAME is a non-empty human-readable slug', () => {

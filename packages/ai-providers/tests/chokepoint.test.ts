@@ -88,8 +88,8 @@ describe('callProvider', () => {
 
     const result = await callProvider({
       userId: 'u1',
-      provider: 'kie_ai',
-      url: 'https://api.kie.ai/api/v1/sora-2/status',
+      provider: 'vidlab',
+      url: 'https://vidlab.ai/v1/generations/x',
       method: 'GET',
       headers: {},
       timeoutMs: 5000,
@@ -105,8 +105,8 @@ describe('callProvider', () => {
 
     const result = await callProvider({
       userId: 'u1',
-      provider: 'heygen',
-      url: 'https://api.heygen.com/v2/video/generate',
+      provider: 'vidlab',
+      url: 'https://vidlab.ai/v1/generations',
       method: 'POST',
       headers: {},
       timeoutMs: 5000,

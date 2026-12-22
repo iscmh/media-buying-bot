@@ -32,8 +32,6 @@ interface Props {
   lastSavedAt: string | null;
   /** Server-rendered card for the Acknowledgments tab. */
   acksPanel: React.ReactNode;
-  /** Server-rendered card for the UGC avatar tab. */
-  avatarPanel: React.ReactNode;
   /** Server-rendered card for the Account / billing tab. */
   accountPanel: React.ReactNode;
 }
@@ -388,7 +386,6 @@ const TAB_LABELS: Array<{ value: string; label: string; isForm: boolean }> = [
   { value: 'caps', label: 'Caps', isForm: true },
   { value: 'launch', label: 'Launch defaults', isForm: true },
   { value: 'summary', label: 'Daily summary', isForm: true },
-  { value: 'avatar', label: 'UGC avatar', isForm: false },
   { value: 'account', label: 'Account', isForm: false },
 ];
 
@@ -406,7 +403,6 @@ export function SettingsForm({
   metaPages,
   lastSavedAt,
   acksPanel,
-  avatarPanel,
   accountPanel,
 }: Props) {
   const form = useForm<SettingsFormInput>({
@@ -467,7 +463,6 @@ export function SettingsForm({
 
         {/* Non-form tabs render their server-component panels directly. */}
         <TabsContent value="acks">{acksPanel}</TabsContent>
-        <TabsContent value="avatar">{avatarPanel}</TabsContent>
         <TabsContent value="account">{accountPanel}</TabsContent>
 
         {/* Form tabs share one <form>. We only render the active section's

@@ -22,7 +22,6 @@ import { requireOnboardingComplete } from '@/lib/onboarding-gate';
 import { PauseBanner } from '../dashboard/_components/pause-banner';
 import { AutomationAcks } from './automation-acks';
 import { BillingSection } from './billing-section';
-import { HeygenAvatarSection } from './heygen-avatar-section';
 import { SettingsForm } from './settings-form';
 
 export const metadata = { title: 'Settings' };
@@ -80,8 +79,6 @@ export default async function SettingsPage() {
       scaleAcknowledgedAt={settingsMeta?.scaleAcknowledgedAt?.toISOString() ?? null}
     />
   );
-
-  const avatarPanel = <HeygenAvatarSection userId={userId} />;
 
   const accountPanel = (
     <BillingSection
@@ -177,7 +174,6 @@ export default async function SettingsPage() {
         metaPages={metaPagesRows}
         lastSavedAt={settingsMeta?.updatedAt?.toISOString() ?? null}
         acksPanel={acksPanel}
-        avatarPanel={avatarPanel}
         accountPanel={accountPanel}
       />
     </AppShell>

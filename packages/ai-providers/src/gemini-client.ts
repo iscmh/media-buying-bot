@@ -1,6 +1,5 @@
 import { computeGeminiImageCost, computeGeminiTextCost } from '@mbb/shared';
 import { callProvider, type CallProviderResult } from './chokepoint';
-import { nanoBananaProModel } from './nano-banana-character-clone-prompt';
 
 /**
  * Gemini 2.5 Flash (vision) + Nano Banana 2 (image gen) clients.
@@ -1671,7 +1670,7 @@ export interface CloneCharacterReferenceImageResult {
 export async function cloneCharacterReferenceImage(
   input: CloneCharacterReferenceImageInput,
 ): Promise<CloneCharacterReferenceImageResult> {
-  const modelId = input.modelId ?? nanoBananaProModel();
+  const modelId = input.modelId ?? process.env.NANO_BANANA_MODEL_ID ?? 'gemini-3.1-flash-image';
   const url = `${GEMINI_BASE}/models/${modelId}:generateContent`;
   const referenceBytes = Math.floor((input.referenceImageBase64.length * 3) / 4);
   const body = {
@@ -1779,17 +1778,6 @@ export async function cloneCharacterReferenceImage(
     },
   };
 }
-
-// Re-export the model IDs + prompt composer so the worker's import
-// block stays short (one from '@mbb/ai-providers' instead of two).
-export {
-  NANO_BANANA_PRO_DEFAULT_MODEL_ID,
-  NANO_BANANA_STANDARD_MODEL_ID,
-  composeNanoBananaCharacterClonePrompt,
-  nanoBananaProModel,
-  // Polish-28.0.2 Commit 64.2 hotfix.
-  flattenPersonaForClonePrompt,
-} from './nano-banana-character-clone-prompt';
 
 export async function verifyGeminiKey(
   apiKey: string,

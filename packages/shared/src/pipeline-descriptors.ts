@@ -312,33 +312,7 @@ export function defaultPipeline(): PipelineType {
  * workers in packages/jobs/src/functions/index.ts.
  */
 export const ALL_PIPELINES: PipelineType[] = [
-  // heygen_avatar_talking_head is legacy Polish-4 UGC, still dispatched
-  // through generateUgcVariants (event 'generation/ugc.requested') which
-  // remains registered. Not surfaced on the generate form post-Polish-27
-  // Commit 63 nuke, but the API + coverage test still see it.
-  'heygen_avatar_talking_head',
-  'sora_2_single_shot',
   'nano_banana_static_image',
-  // Polish-25.3 Commit 18b: OpenAI gpt-image-2 static ad pipeline —
-  // the SOLE user-facing generation pipeline post-Polish-27 Commit 63
-  // nuke. Users pick Static ad from the generate form; the "Custom UGC"
-  // slot shows a "Coming soon" placeholder until Polish-28 lands.
+  // Polish-25.3 Commit 18b: OpenAI gpt-image-2 static ad pipeline.
   'static_openai_image',
-  // Polish-28.0.0 Commit 64: BYOK-only cloned-UGC pipeline. Worker
-  // is registered in packages/jobs/src/functions/index.ts; user-facing
-  // via the "Instant UGC (Cloned)" card on the generate form.
-  'polish28_clone_ugc',
-  // Polish-28.3.0 Commit 85: variations mode — N distinct spokespeople,
-  // A/B testing pattern. Now the default under Instant UGC.
-  'polish28_variations_ugc',
-  // Polish-29.0.6 Commit 115: credit-backed Seedance via useapi.net.
-  'polish29_seedance',
-  // Polish-29.0.10 Commit 119: credit-backed multi-clip Seedance
-  // variations. Feed a winning creative → N cloned-character variants
-  // each matching the source ad's length.
-  'polish29_seedance_variations',
-  // Polish-29.0.37 Commit 146: Google Flow / Omni 1.1 Flash variations.
-  'polish30_omni_variations',
-  // Polish-30.0.0 Commit 172: HeyGen Video 1.0 convergence pipeline.
-  'polish31_heygen_video',
 ];

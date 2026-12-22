@@ -61,11 +61,12 @@ describe('Polish-19.2.1: dispatch coverage between PipelineType and registered w
     // intentionally-non-pipeline-routed legacy events, surface it.
     const knownNonPipelineEvents = new Set([
       'generation/static.requested', // routed by sendGenerationJobEvent when conceptType=static
-      'generation/ugc.requested', // default fallback in analyze-concept
-      // Polish-20 Commit 2: unified video-variant worker. Not driven by
-      // a legacy PipelineType descriptor — routed on metadata.model_id
-      // in analyze-concept dispatch.
-      'generation/video-variant.requested',
+      'generation/nano-banana.requested', // routed by analyze-concept for static-image concepts
+      // Polish-31.0.72: VidLab wan-4-preview pipeline — the single
+      // surviving UGC backend. Parent variations worker + per-variant
+      // sub-worker dispatch outside the legacy PipelineType chain.
+      'generation/polish32-vidlab-variations.requested',
+      'generation/polish32-vidlab-variant.requested',
     ]);
     const allDescriptorEvents: ReadonlySet<string> = new Set<string>(
       ALL_PIPELINES.map((p) => describePipeline(p).workerEvent),
@@ -88,12 +89,8 @@ describe('Polish-19.2.1: dispatch coverage between PipelineType and registered w
     expect(orphanRegistered).toEqual([]);
   });
 
-  it('Polish-20 Commit 4: surviving legacy pipelines still dispatch (HeyGen / Sora / Nano Banana)', () => {
-    for (const p of [
-      'heygen_avatar_talking_head',
-      'sora_2_single_shot',
-      'nano_banana_static_image',
-    ] as const) {
+  it('Polish-31.0.72: surviving pipelines still dispatch (Nano Banana / Static OpenAI)', () => {
+    for (const p of ['nano_banana_static_image', 'static_openai_image'] as const) {
       const d = describePipeline(p);
       expect(REGISTERED.has(d.workerEvent)).toBe(true);
     }
