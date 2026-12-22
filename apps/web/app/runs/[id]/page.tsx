@@ -210,6 +210,37 @@ export default async function JobReviewPage({ params }: Props) {
         })
       : null;
 
+  // Polish-31.0.78: metadata.polish32_claude_empty_response carries
+  // the per-attempt (model, stopReason, blockTypes) list written by
+  // the polish32-variations generate-variations step when all three
+  // Claude attempts (Haiku-base + Haiku-operator-context +
+  // Haiku-descriptor-fallback) produced empty content. Surfaces
+  // here so the operator can read which model refused at which
+  // stop_reason without going into Inngest UI.
+  const polish32EmptyRaw = jobMetadata['polish32_claude_empty_response'];
+  const polish32Empty =
+    polish32EmptyRaw && typeof polish32EmptyRaw === 'object' && !Array.isArray(polish32EmptyRaw)
+      ? (polish32EmptyRaw as {
+          at?: string;
+          suggestion?: string;
+          attempts?: Array<{
+            attempt?: number;
+            label?: string;
+            model?: string;
+            stopReason?: string | null;
+            blockTypes?: string[] | null;
+            errorMessage?: string | null;
+          }>;
+        })
+      : null;
+
+  // Polish-31.0.78: the descriptor-fallback path emitted scripts
+  // with bracket-token placeholders — surface a warning banner so
+  // the operator knows to substitute [BRAND] / [PAYOUT] etc. before
+  // launching, or regenerate after softening the source concept.
+  const usedDescriptorFallback =
+    jobMetadata['polish32_variations_used_descriptor_fallback'] === true;
+
   // Polish-9.2: render the actual picked pipeline (label + canonical
   // providerChoice) instead of the legacy format-derived "avatar talking
   // head" placeholder. Falls back to the format column for legacy rows.
@@ -278,6 +309,28 @@ export default async function JobReviewPage({ params }: Props) {
         }
       />
 
+      {usedDescriptorFallback && (
+        <Card className="mb-6 border-[color:var(--accent-warning,#a68a00)]">
+          <CardHeader>
+            <CardTitle className="text-[color:var(--accent-warning,#a68a00)]">
+              ⚠ Used safe-mode descriptor fallback
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            <p className="text-fg text-sm">
+              Claude refused the script on the first two attempts, so the generator ran a third pass
+              from abstract niche / hook / persona descriptors only. The scripts below contain
+              bracket tokens like{' '}
+              <code className="bg-bg-elevated rounded px-1 py-0.5 text-xs">[BRAND]</code>,{' '}
+              <code className="bg-bg-elevated rounded px-1 py-0.5 text-xs">[PAYOUT]</code>,{' '}
+              <code className="bg-bg-elevated rounded px-1 py-0.5 text-xs">[PROGRAM_NAME]</code>{' '}
+              that you need to substitute before launching, or regenerate after softening the source
+              concept.
+            </p>
+          </CardContent>
+        </Card>
+      )}
+
       {lastError && (
         <Card className="mb-6 border-[color:var(--accent-negative)]">
           <CardHeader>
@@ -297,6 +350,28 @@ export default async function JobReviewPage({ params }: Props) {
                 at {lastError.timestamp}
                 {lastError.origin ? ` · origin=${lastError.origin}` : ''}
               </p>
+            )}
+            {polish32Empty?.attempts && polish32Empty.attempts.length > 0 && (
+              <div className="bg-bg-elevated space-y-1 rounded-md p-3 text-xs">
+                <p className="text-fg-muted font-semibold uppercase tracking-wider">
+                  Claude attempts
+                </p>
+                <ul className="space-y-1 font-mono">
+                  {polish32Empty.attempts.map((a, i) => (
+                    <li key={i} className="break-words">
+                      #{a.attempt ?? i + 1} <span className="font-semibold">{a.label ?? '?'}</span>{' '}
+                      · model=<span className="text-fg">{a.model ?? '?'}</span> · stop_reason=
+                      <span className="text-fg">{a.stopReason ?? 'null'}</span>
+                      {a.blockTypes && a.blockTypes.length > 0
+                        ? ` · blocks=[${a.blockTypes.join(',')}]`
+                        : ''}
+                    </li>
+                  ))}
+                </ul>
+                {polish32Empty.suggestion && (
+                  <p className="text-fg-muted mt-2">{polish32Empty.suggestion}</p>
+                )}
+              </div>
             )}
             <details className="text-fg-subtle text-xs">
               <summary className="cursor-pointer">View raw error</summary>
