@@ -27,7 +27,7 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // Bumping the constant without updating this pin fails CI —
     // that's the point: a version bump is a deliberate act, not
     // a silent edit.
-    expect(POLISH_VERSION).toBe('31.0.73');
+    expect(POLISH_VERSION).toBe('31.0.74');
   });
 
   it('POLISH_RELEASE_NAME is a non-empty human-readable slug', () => {
