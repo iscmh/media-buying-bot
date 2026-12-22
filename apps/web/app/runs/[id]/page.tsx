@@ -407,6 +407,32 @@ export default async function JobReviewPage({ params }: Props) {
             createdAtIso: v.createdAt.toISOString(),
           }))}
         />
+        {/* Polish-31.0.79: surface completed variant URLs regardless of
+            job.status. When a parent worker times out but the sub-worker
+            already uploaded the rendered video, the row exists in
+            generatedCreatives even while the job is marked failed.
+            Plain list so operators can click through and verify. */}
+        {(() => {
+          const ready = sortedVariants.filter((v) => v.fileUrl && v.fileUrl.length > 0);
+          if (ready.length === 0) return null;
+          return (
+            <ul className="text-fg-muted mt-3 space-y-1 text-xs">
+              {ready.map((v, i) => (
+                <li key={v.id} className="truncate font-mono">
+                  <span className="text-fg-subtle">Variant {i + 1}: </span>
+                  <a
+                    href={v.fileUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="underline"
+                  >
+                    ▶ view video
+                  </a>
+                </li>
+              ))}
+            </ul>
+          );
+        })()}
       </div>
 
       {isProcessing && (

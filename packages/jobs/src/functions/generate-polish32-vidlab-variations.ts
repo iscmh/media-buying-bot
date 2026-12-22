@@ -36,7 +36,7 @@
  * isolation + Inngest invocation; N=2+ runs cleanly (same Commit 190
  * fix that un-blocked polish28 N=2).
  */
-import { eq } from 'drizzle-orm';
+import { and, eq, isNotNull } from 'drizzle-orm';
 import { NonRetriableError } from 'inngest';
 import {
   callClaude,
@@ -498,54 +498,117 @@ export const generatePolish32VidlabVariations = inngest.createFunction(
 
       // ---------- Step G: wait for N completion events ----------
       // step.waitForEvent at function root is safe for parallel waits
-      // (same as polish28 after Commit 190). Creator UGC worst case is
-      // a 60s ad taking ~15 min; 30 min timeout gives 2x buffer.
+      // (same as polish28 after Commit 190). Wan 4 worst case (busy
+      // submission queue + upscale + download + concat + silence-strip
+      // + upload + Inngest serialization): the browser-side admin
+      // poller is set to 60 min, so mirror that here. Previous 30 min
+      // orphaned a video whose sub-worker finished but whose
+      // completion event never reached the parent.
+      //
+      // Polish-31.0.79 rescue path: on timeout, consult the DB
+      // directly before marking the variant failed. The sub-worker
+      // inserts a `generatedCreatives` row with fileUrl once Wan 4
+      // uploads to Supabase; if that row exists, the video did
+      // render and only the signaling failed. Treat that as success.
+      // (variantIndex per the sub-worker fans out to
+      // hookVariantIndex=bodyVariantIndex=ctaVariantIndex — see
+      // generate-polish32-vidlab-variant.ts; we match on
+      // hookVariantIndex which is the authoritative one.)
       const completionResults = await Promise.all(
-        variantDispatchPlan.map((plan) =>
-          step
-            .waitForEvent(`wait-variant-${plan.index}`, {
-              event: 'generation/polish32-vidlab-variant.completed',
-              timeout: '30m',
-              if: `async.data.jobId == "${jobId}" && async.data.variantIndex == ${plan.index}`,
-            })
-            .then((evt) => {
-              if (!evt || !evt.data) {
-                return {
-                  ok: false as const,
-                  index: plan.index,
-                  error: `variant ${plan.index} did not complete within 30 min (Creator UGC stuck)`,
-                };
-              }
-              const data = evt.data as {
-                jobId: string;
-                variantIndex: number;
-                ok: boolean;
-                costUsd?: number;
-                videoUrl?: string;
-                error?: string;
+        variantDispatchPlan.map(async (plan) => {
+          const evt = await step.waitForEvent(`wait-variant-${plan.index}`, {
+            event: 'generation/polish32-vidlab-variant.completed',
+            timeout: '60m',
+            if: `async.data.jobId == "${jobId}" && async.data.variantIndex == ${plan.index}`,
+          });
+
+          if (!evt || !evt.data) {
+            const rescued = await guardedStepRun(
+              step,
+              `rescue-check-variant-${plan.index}`,
+              async () => {
+                const db = getDb();
+                const row = await db.query.generatedCreatives.findFirst({
+                  where: and(
+                    eq(schema.generatedCreatives.generationJobId, jobId),
+                    eq(schema.generatedCreatives.hookVariantIndex, plan.index),
+                    isNotNull(schema.generatedCreatives.fileUrl),
+                  ),
+                  columns: { id: true, fileUrl: true },
+                });
+                if (!row || !row.fileUrl) return safeInngestStepReturn(null);
+                return safeInngestStepReturn({ id: row.id, fileUrl: row.fileUrl });
+              },
+            );
+
+            if (rescued) {
+              console.log(
+                `[worker:polish32-variations] variant ${plan.index} RESCUED — ` +
+                  `found uploaded creative despite missing completion event`,
+                { jobId, variantIndex: plan.index, creativeId: rescued.id },
+              );
+              await patchMetadata(jobId, {
+                [`polish32_variant_${plan.index}_rescued`]: true,
+                [`polish32_variant_${plan.index}_rescue_reason`]:
+                  'completion event did not arrive within 60 min; DB row with fileUrl found',
+                [`polish32_variant_${plan.index}_rescue_creative_id`]: rescued.id,
+                [`polish32_variant_${plan.index}_rescue_at`]: nowIso(),
+              });
+              return {
+                ok: true as const,
+                index: plan.index,
+                costUsd: 0,
+                rescued: true as const,
+                fileUrl: rescued.fileUrl,
               };
-              return data.ok
-                ? {
-                    ok: true as const,
-                    index: plan.index,
-                    costUsd: data.costUsd ?? 0,
-                  }
-                : {
-                    ok: false as const,
-                    index: plan.index,
-                    error: data.error ?? 'unknown error from sub-worker',
-                  };
-            }),
-        ),
+            }
+
+            return {
+              ok: false as const,
+              index: plan.index,
+              error: `variant ${plan.index} did not complete within 60 min and no uploaded creative found (Wan 4 variant did not signal completion within the wait window).`,
+            };
+          }
+
+          const data = evt.data as {
+            jobId: string;
+            variantIndex: number;
+            ok: boolean;
+            costUsd?: number;
+            videoUrl?: string;
+            error?: string;
+          };
+          return data.ok
+            ? {
+                ok: true as const,
+                index: plan.index,
+                costUsd: data.costUsd ?? 0,
+              }
+            : {
+                ok: false as const,
+                index: plan.index,
+                error: data.error ?? 'unknown error from sub-worker',
+              };
+        }),
       );
 
       const variantResults: Array<
-        { ok: true; index: number; costUsd: number } | { ok: false; index: number; error: string }
+        | { ok: true; index: number; costUsd: number; rescued?: true; fileUrl?: string }
+        | { ok: false; index: number; error: string }
       > = completionResults;
 
       const succeeded = variantResults.filter(
-        (r): r is { ok: true; index: number; costUsd: number } => r.ok,
+        (
+          r,
+        ): r is {
+          ok: true;
+          index: number;
+          costUsd: number;
+          rescued?: true;
+          fileUrl?: string;
+        } => r.ok,
       );
+      const rescuedCount = succeeded.filter((r) => r.rescued === true).length;
       const failed = variantResults.filter(
         (r): r is { ok: false; index: number; error: string } => !r.ok,
       );
@@ -577,6 +640,7 @@ export const generatePolish32VidlabVariations = inngest.createFunction(
       await patchMetadata(jobId, {
         polish32_progress: { step: 'completed', pct: 100, at: nowIso() },
         polish32_variants_succeeded: succeeded.length,
+        polish32_variants_rescued: rescuedCount,
         polish32_variants_failed: failed.length,
         polish32_variants_failures: failed.map((f) => ({
           index: f.index,
