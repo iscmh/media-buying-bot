@@ -27,13 +27,46 @@ export const DEFAULT_CLAUDE_MODEL = 'claude-sonnet-4-6';
 // response landed. Env override lets ops dial it without a redeploy.
 const CLAUDE_TIMEOUT_MS = Number(process.env.CLAUDE_API_TIMEOUT_MS) || 180_000;
 
+/**
+ * Polish-31.0.77: widened to any content block shape, not just
+ * `{ type: 'text' }`. Anthropic returns `refusal` blocks when the
+ * safety classifier trips, `tool_use` blocks when tools are
+ * declared, and in max-tokens-exhausted edge cases it may emit zero
+ * blocks. `extractText` filters to text blocks; the diagnostic
+ * builder on empty-content failures walks the full array so the
+ * operator can see what Claude actually returned (stop_reason =
+ * refusal vs. max_tokens vs. empty) without tailing Vercel logs.
+ */
+interface ClaudeContentBlock {
+  type: string;
+  text?: string;
+}
+
 interface ClaudeResponse {
-  content?: Array<{ type: 'text'; text: string }>;
+  content?: ClaudeContentBlock[];
   stop_reason?: string;
+  model?: string;
   usage?: {
     input_tokens?: number;
     output_tokens?: number;
   };
+}
+
+/**
+ * Polish-31.0.77: structured envelope summary attached to a
+ * `ClaudeMessagesResult` when `ok=false` because Claude returned no
+ * text. Lets the caller write it to `metadata.lastError` so the Runs
+ * page error card shows WHY (refusal vs. max_tokens vs. tool-use
+ * only) and WHAT (first 200 chars of whatever Claude emitted),
+ * instead of the opaque "Claude returned no text content".
+ */
+export interface ClaudeEmptyResponseDiagnostics {
+  model: string;
+  stopReason: string | null;
+  blockCount: number;
+  blockTypes: string[];
+  firstBlockPreview: string | null;
+  outputTokens: number | null;
 }
 
 export interface ClaudeMessagesInput {
@@ -67,6 +100,13 @@ export interface ClaudeMessagesResult {
   costUsd: number;
   latencyMs: number;
   errorMessage?: string;
+  /**
+   * Polish-31.0.77: present ONLY when the 200 response carried no
+   * usable text blocks. Captures the raw-response envelope the
+   * caller needs to differentiate refusal / max_tokens / tool-use /
+   * empty. See ClaudeEmptyResponseDiagnostics.
+   */
+  emptyResponseDiagnostics?: ClaudeEmptyResponseDiagnostics;
 }
 
 /**
@@ -138,11 +178,53 @@ export async function callClaude(input: ClaudeMessagesInput): Promise<ClaudeMess
   const costUsd = computeClaudeCost(usage);
 
   if (!text) {
+    // Polish-31.0.77: Previously this threw the opaque "Claude
+    // returned no text content" with zero envelope context, so the
+    // Runs error card was unactionable. Now we walk the response,
+    // record stop_reason + block types + a 200-char preview of the
+    // first block, and fold them into the errorMessage AND a
+    // structured diagnostics field. Covers the three likely causes:
+    //   - stop_reason='refusal' with a `refusal` block (safety trip)
+    //   - stop_reason='max_tokens' with zero text blocks
+    //   - stop_reason='tool_use' with only a tool_use block
+    const content = result.data.content ?? [];
+    const blockTypes = content.map((b) => b.type);
+    const firstBlock = content[0];
+    let firstBlockPreview: string | null = null;
+    if (firstBlock) {
+      if (typeof firstBlock.text === 'string' && firstBlock.text.length > 0) {
+        firstBlockPreview = firstBlock.text.slice(0, 200);
+      } else {
+        // Non-text block — serialize the whole block so a refusal
+        // block's refusal_text (or whatever field carries the
+        // content) is captured even if its exact shape changes.
+        try {
+          firstBlockPreview = JSON.stringify(firstBlock).slice(0, 200);
+        } catch {
+          firstBlockPreview = String(firstBlock).slice(0, 200);
+        }
+      }
+    }
+    const diagnostics: ClaudeEmptyResponseDiagnostics = {
+      model: result.data.model ?? DEFAULT_CLAUDE_MODEL,
+      stopReason: result.data.stop_reason ?? null,
+      blockCount: content.length,
+      blockTypes,
+      firstBlockPreview,
+      outputTokens: result.data.usage?.output_tokens ?? null,
+    };
+    const inlineSummary =
+      `model=${diagnostics.model} ` +
+      `stop_reason=${diagnostics.stopReason ?? 'null'} ` +
+      `blocks=${diagnostics.blockCount}[${blockTypes.join(',') || '-'}] ` +
+      `out_tokens=${diagnostics.outputTokens ?? '?'}` +
+      (firstBlockPreview ? ` preview=${JSON.stringify(firstBlockPreview)}` : '');
     return {
       ok: false,
       costUsd,
       latencyMs: result.latencyMs,
-      errorMessage: 'Claude returned no text content',
+      errorMessage: `Claude returned no text content (${inlineSummary})`,
+      emptyResponseDiagnostics: diagnostics,
     };
   }
 
@@ -163,7 +245,13 @@ function extractText(response: ClaudeResponse): string | null {
   const parts = response.content ?? [];
   const out: string[] = [];
   for (const p of parts) {
-    if (p.type === 'text' && typeof p.text === 'string') out.push(p.text);
+    // Polish-31.0.77: accept any block whose `text` field carries a
+    // non-empty string. Pre-31.0.77 this required `type === 'text'`
+    // exactly, which dropped text that Anthropic occasionally
+    // returns under neighbouring types (thinking-echo variants);
+    // the explicit text-field guard still excludes refusal /
+    // tool_use blocks, which have no `text` field.
+    if (typeof p.text === 'string' && p.text.length > 0) out.push(p.text);
   }
   return out.length > 0 ? out.join('') : null;
 }
