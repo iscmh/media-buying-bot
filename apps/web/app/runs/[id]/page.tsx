@@ -191,6 +191,25 @@ export default async function JobReviewPage({ params }: Props) {
   const isProcessing = job.status === 'queued' || job.status === 'processing';
   const isFailed = job.status === 'failed';
 
+  // Polish-31.0.76: metadata.lastError is written by the polish32
+  // workers + the direct-dispatch server action whenever something
+  // throws. Surfaced as a red card at the top of the page, with the
+  // full JSON collapsible so an operator can debug without going
+  // into Inngest UI.
+  const jobMetadata = (job.metadata as Record<string, unknown> | null) ?? {};
+  const lastErrorRaw = jobMetadata['lastError'];
+  const lastError =
+    lastErrorRaw && typeof lastErrorRaw === 'object' && !Array.isArray(lastErrorRaw)
+      ? (lastErrorRaw as {
+          step?: string;
+          message?: string;
+          stack?: string;
+          variantIndex?: number;
+          timestamp?: string;
+          origin?: string;
+        })
+      : null;
+
   // Polish-9.2: render the actual picked pipeline (label + canonical
   // providerChoice) instead of the legacy format-derived "avatar talking
   // head" placeholder. Falls back to the format column for legacy rows.
@@ -258,6 +277,36 @@ export default async function JobReviewPage({ params }: Props) {
           </div>
         }
       />
+
+      {lastError && (
+        <Card className="mb-6 border-[color:var(--accent-negative)]">
+          <CardHeader>
+            <CardTitle className="text-[color:var(--accent-negative)]">
+              Failed at step {lastError.step ?? 'unknown'}
+              {typeof lastError.variantIndex === 'number'
+                ? ` (variant ${lastError.variantIndex})`
+                : ''}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <p className="text-fg break-words font-mono text-sm">
+              {lastError.message ?? '(no error message)'}
+            </p>
+            {lastError.timestamp && (
+              <p className="text-fg-muted text-xs">
+                at {lastError.timestamp}
+                {lastError.origin ? ` · origin=${lastError.origin}` : ''}
+              </p>
+            )}
+            <details className="text-fg-subtle text-xs">
+              <summary className="cursor-pointer">View raw error</summary>
+              <pre className="bg-bg-elevated mt-2 overflow-x-auto rounded-md p-2 font-mono text-[10px] leading-relaxed">
+                {JSON.stringify(lastError, null, 2)}
+              </pre>
+            </details>
+          </CardContent>
+        </Card>
+      )}
 
       <div className="mb-6">
         <JobTimeline

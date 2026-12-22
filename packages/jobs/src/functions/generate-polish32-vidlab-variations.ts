@@ -101,6 +101,7 @@ export const generatePolish32VidlabVariations = inngest.createFunction(
       mode: 'mock' | 'live';
     };
     const startedAt = Date.now();
+    console.log('[worker:polish32-variations] start', { jobId, userId, mode });
 
     try {
       const jobUserId = assertScalarDefinedForPostgres(userId, 'userId', 'polish32-var:entry');
@@ -365,6 +366,12 @@ export const generatePolish32VidlabVariations = inngest.createFunction(
           error: f.error.slice(0, 500),
         })),
       });
+      console.log('[worker:polish32-variations] completed', {
+        jobId,
+        generated: succeeded.length,
+        failed: failed.length,
+        totalCostUsd: totalCost,
+      });
       return {
         jobId,
         mode,
@@ -373,6 +380,38 @@ export const generatePolish32VidlabVariations = inngest.createFunction(
         totalCostUsd: totalCost,
       };
     } catch (err) {
+      // Polish-31.0.76: write metadata.lastError BEFORE rethrowing so
+      // the Runs page can surface the failure immediately — otherwise
+      // the error sat invisible for 30+ min until Inngest retries
+      // exhausted and logInngestFailure flipped the row.
+      const errorMessage = err instanceof Error ? err.message : String(err);
+      const errorStack = err instanceof Error ? err.stack : undefined;
+      console.error(`[worker:polish32-variations] threw jobId=${jobId}: ${errorMessage}`);
+      try {
+        await patchMetadata(jobId, {
+          lastError: {
+            step: 'polish32-variations:parent',
+            message: errorMessage.slice(0, 2000),
+            stack: errorStack?.slice(0, 4000),
+            timestamp: new Date().toISOString(),
+            origin: 'worker',
+          },
+        });
+        const db = getDb();
+        await db
+          .update(schema.generationJobs)
+          .set({
+            status: 'failed',
+            errorMessage: errorMessage.slice(0, 500),
+            completedAt: new Date(),
+          })
+          .where(eq(schema.generationJobs.id, jobId));
+      } catch (markErr) {
+        console.error(
+          `[worker:polish32-variations] secondary lastError write failed jobId=${jobId}:`,
+          markErr instanceof Error ? markErr.message : String(markErr),
+        );
+      }
       rethrowWithUndefinedContext(err, 'generatePolish32VidlabVariations');
     }
   },

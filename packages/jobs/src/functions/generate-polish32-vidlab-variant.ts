@@ -233,6 +233,7 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
     const { jobId, userId, variantIndex, entry } = data;
     const aspectRatio = data.aspectRatio ?? '9:16';
     const stepSuffix = `v${variantIndex}`;
+    console.log('[worker:polish32-variant] start', { jobId, variantIndex, aspectRatio });
 
     try {
       // ───── Step 1: Generate the persona-locked start frame ─────
@@ -638,14 +639,34 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
       return { ok: true, variantIndex, costUsd: variantCost };
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);
-      console.error(`[polish32-vidlab-variant] ${jobId}:${variantIndex} failed:`, errorMessage);
+      const errorStack = err instanceof Error ? err.stack : undefined;
+      console.error(`[worker:polish32-variant] failed`, {
+        jobId,
+        variantIndex,
+        error: errorMessage,
+      });
+      // Polish-31.0.76: also write a shared lastError slot (not just
+      // the per-variant polish32_var_{i}_error) so the Runs page can
+      // render the first failure without having to probe every
+      // possible variant key.
       try {
         await patchMetadata(jobId, {
           [`polish32_var_${variantIndex}_status`]: 'failed',
           [`polish32_var_${variantIndex}_error`]: errorMessage.slice(0, 500),
+          lastError: {
+            step: `polish32-variant:v${variantIndex}`,
+            message: errorMessage.slice(0, 2000),
+            stack: errorStack?.slice(0, 4000),
+            variantIndex,
+            timestamp: new Date().toISOString(),
+            origin: 'worker',
+          },
         });
-      } catch {
-        // ignore secondary metadata-write failure
+      } catch (metaErr) {
+        console.error(
+          `[worker:polish32-variant] secondary metadata-write failed jobId=${jobId}:${variantIndex}`,
+          metaErr instanceof Error ? metaErr.message : String(metaErr),
+        );
       }
       await step.sendEvent(`variant-complete-${stepSuffix}-failed`, {
         name: 'generation/polish32-vidlab-variant.completed',

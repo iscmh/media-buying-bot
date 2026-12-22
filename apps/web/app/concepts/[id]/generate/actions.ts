@@ -5,6 +5,7 @@ import { redirect } from 'next/navigation';
 import { and, eq, isNull, inArray } from 'drizzle-orm';
 import {
   MAX_VARIANTS_PER_JOB,
+  POLISH23_VISION_SYSTEM_PROMPT,
   describePipeline,
   estimateGenerationCost,
   pipelineFromString,
@@ -12,6 +13,8 @@ import {
   type UgcVideoProvider,
 } from '@mbb/shared';
 import { assertDailyCostCap, decryptSecret, getDb, logAuditEvent, schema } from '@mbb/db';
+import { callGeminiVision } from '@mbb/ai-providers';
+import { inngest } from '@mbb/jobs';
 // Polish-31.0.72 full-refactor: vision-detection + pipeline-router
 // deleted with the legacy pipelines they routed to. The Polish-32
 // VidLab wan-4-preview flow is the single surviving pipeline, so
@@ -366,25 +369,42 @@ export async function createGenerationJobAction(
     },
   });
 
-  // Hand off to Inngest. analyze-concept gates ugc; static skips straight
-  // to generation. Both jobs use mock data when mode='mock'.
-  //
-  // Polish-31.0.75: wrap the dispatch so a thrown inngest.send (missing
-  // INNGEST_EVENT_KEY, 5xx from the Inngest ingress, HTTPS-proxy
-  // refusal) doesn't leave an orphan row stuck at status='queued'
-  // with no worker ever picking it up. On failure we flip the row to
-  // 'failed' with the error so /runs/[id] renders an actionable
-  // message instead of the generic "Processing / in progress" card.
+  // Polish-31.0.76: polish32 gets its own direct-dispatch path — the
+  // previous chain (sendGenerationJobEvent → analyze-concept →
+  // loadJobRoutingEvent → variations) stalled silently on every Wan 4
+  // test. This branch mirrors apps/web/app/admin/raw-ugc/actions.ts
+  // by (a) running Gemini Vision INLINE in the server action so the
+  // Inngest `analyze-concept` hop is gone, and (b) calling
+  // `inngest.send` for `generation/polish32-vidlab-variations.requested`
+  // directly — no pipeline-descriptor routing, no loadJobRoutingEvent.
+  const isPolish32 = pipelineDesc?.pipeline === 'polish32_vidlab_wan_4_preview';
+  if (isPolish32) {
+    const dispatchResult = await dispatchPolish32Direct({
+      jobId,
+      conceptId,
+      userId: user.id,
+      mode,
+    });
+    if (!dispatchResult.ok) {
+      return {
+        ok: false,
+        errorMessage: dispatchResult.errorMessage,
+      };
+    }
+    revalidatePath(`/concepts/${conceptId}`);
+    return { ok: true, jobId };
+  }
+
+  // Non-polish32 pipelines (static-openai + legacy survivors) still go
+  // through the old routing chain. Polish-31.0.75 wrapped this so an
+  // inngest.send throw flips the row to 'failed' instead of leaving it
+  // stuck at 'queued'.
   try {
     await sendGenerationJobEvent({
       contentType,
       jobId,
       userId: user.id,
       mode,
-      // Polish-25.3 Commit 18b: static pipelines dispatch directly
-      // via the descriptor's workerEvent (see resolveEventName in
-      // apps/web/lib/inngest/send.ts). UGC always fans through
-      // analyze-concept regardless.
       pickedPipeline: pipelineDesc?.pipeline ?? null,
     });
   } catch (err) {
@@ -409,6 +429,304 @@ export async function createGenerationJobAction(
 
   revalidatePath(`/concepts/${conceptId}`);
   return { ok: true, jobId };
+}
+
+/**
+ * Polish-31.0.76: direct dispatch for the polish32 (VidLab Wan 4) path.
+ *
+ * Runs Gemini Vision inline in the server action instead of hopping
+ * through the `analyze-concept` Inngest worker. The variations worker
+ * reads `concept.metadata.analysis` — once populated here, the worker
+ * can skip straight to Claude PSYWAR + per-variant fan-out.
+ *
+ * Mirrors admin/raw-ugc: insert job row, then `inngest.send` the
+ * downstream event directly. No loadJobRoutingEvent, no
+ * sendGenerationJobEvent, no pipeline-descriptor routing. Every step
+ * `console.log`s with the job id so Vercel runtime logs show where a
+ * stall is.
+ */
+async function dispatchPolish32Direct(input: {
+  jobId: string;
+  conceptId: string;
+  userId: string;
+  mode: 'mock' | 'live';
+}): Promise<{ ok: true } | { ok: false; errorMessage: string }> {
+  const { jobId, conceptId, userId, mode } = input;
+  const db = getDb();
+
+  console.log('[dispatch] polish32 start', { jobId, conceptId, userId, mode });
+
+  const markFailed = async (stage: string, message: string): Promise<void> => {
+    try {
+      const existing = await db.query.generationJobs.findFirst({
+        where: eq(schema.generationJobs.id, jobId),
+        columns: { metadata: true },
+      });
+      const prior = (existing?.metadata as Record<string, unknown> | null) ?? {};
+      await db
+        .update(schema.generationJobs)
+        .set({
+          status: 'failed',
+          errorMessage: `polish32-dispatch:${stage}: ${message.slice(0, 500)}`,
+          completedAt: new Date(),
+          metadata: {
+            ...prior,
+            lastError: {
+              step: `dispatch:${stage}`,
+              message: message.slice(0, 2000),
+              timestamp: new Date().toISOString(),
+              origin: 'server-action',
+            },
+          },
+        })
+        .where(eq(schema.generationJobs.id, jobId));
+    } catch (markErr) {
+      console.error(
+        `[dispatch] polish32 markFailed secondary error jobId=${jobId}`,
+        markErr instanceof Error ? markErr.message : String(markErr),
+      );
+    }
+  };
+
+  // Load the concept — we need fileUrl for Gemini and check whether
+  // analysis is already cached.
+  const concept = await db.query.concepts.findFirst({
+    where: eq(schema.concepts.id, conceptId),
+    columns: { fileUrl: true, metadata: true, userId: true },
+  });
+  if (!concept) {
+    await markFailed('load-concept', `concept ${conceptId} not found`);
+    return { ok: false, errorMessage: `Concept ${conceptId} not found.` };
+  }
+  if (concept.userId !== userId) {
+    await markFailed('load-concept', `concept ${conceptId} not owned by user`);
+    return { ok: false, errorMessage: `Concept ${conceptId} not owned by current user.` };
+  }
+
+  const existingConceptMeta = (concept.metadata as Record<string, unknown> | null) ?? {};
+  const existingAnalysis = existingConceptMeta['analysis'] as Record<string, unknown> | undefined;
+
+  // Reuse cached analysis if it's already there — second generation
+  // from the same concept doesn't re-pay for Gemini.
+  if (existingAnalysis && Object.keys(existingAnalysis).length > 0) {
+    console.log('[dispatch] polish32 reusing cached concept.metadata.analysis', {
+      jobId,
+      conceptId,
+      analysisKeys: Object.keys(existingAnalysis),
+    });
+  } else {
+    if (!concept.fileUrl) {
+      await markFailed('load-concept', `concept ${conceptId} has no file_url`);
+      return {
+        ok: false,
+        errorMessage: `Concept has no uploaded file — re-upload before generating.`,
+      };
+    }
+
+    // Load Gemini key from tool_connections.
+    console.log('[dispatch] polish32 loading Gemini key', { jobId, userId });
+    const geminiConn = await db.query.toolConnections.findFirst({
+      where: and(
+        eq(schema.toolConnections.userId, userId),
+        eq(schema.toolConnections.provider, 'gemini'),
+        eq(schema.toolConnections.status, 'active'),
+        isNull(schema.toolConnections.deletedAt),
+      ),
+      columns: { apiKeyEncrypted: true },
+    });
+    if (!geminiConn) {
+      await markFailed(
+        'load-gemini-key',
+        'Gemini key not found. Connect Gemini at /connections/tools.',
+      );
+      return {
+        ok: false,
+        errorMessage: 'Connect a Gemini key at /connections/tools to enable UGC concept analysis.',
+      };
+    }
+    let geminiKey: string;
+    try {
+      geminiKey = await decryptSecret(geminiConn.apiKeyEncrypted);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      await markFailed('decrypt-gemini-key', message);
+      return { ok: false, errorMessage: `Could not decrypt Gemini key: ${message}` };
+    }
+
+    // Download concept file via the user's RLS'd supabase client.
+    console.log('[dispatch] polish32 downloading concept file', {
+      jobId,
+      conceptId,
+      storagePath: concept.fileUrl,
+    });
+    const supabase = await getSupabaseServerClient();
+    const { data: blob, error: dlError } = await supabase.storage
+      .from('concepts')
+      .download(concept.fileUrl);
+    if (dlError || !blob) {
+      const message = dlError?.message ?? 'unknown storage download error';
+      await markFailed('download-concept', message);
+      return { ok: false, errorMessage: `Could not download concept file: ${message}` };
+    }
+
+    const arrayBuffer = await blob.arrayBuffer();
+    const base64 = Buffer.from(arrayBuffer).toString('base64');
+    const mimeType = blob.type || 'application/octet-stream';
+    console.log('[dispatch] polish32 concept file downloaded', {
+      jobId,
+      bytes: arrayBuffer.byteLength,
+      mimeType,
+    });
+
+    // Call Gemini Vision inline.
+    console.log('[dispatch] polish32 inline Gemini analysis start', { jobId, conceptId });
+    let vision;
+    try {
+      vision = await callGeminiVision({
+        userId,
+        apiKey: geminiKey,
+        systemPrompt: POLISH23_VISION_SYSTEM_PROMPT,
+        videoBase64: base64,
+        videoMimeType: mimeType,
+        generationJobId: jobId,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      await markFailed('gemini-vision', message);
+      return { ok: false, errorMessage: `Gemini Vision call threw: ${message}` };
+    }
+    if (!vision.ok) {
+      const message = vision.errorMessage ?? 'Gemini Vision returned ok=false with no message';
+      await markFailed('gemini-vision', message);
+      return { ok: false, errorMessage: `Gemini Vision failed: ${message}` };
+    }
+    const rawAnalysis = (vision.json ?? {}) as Record<string, unknown>;
+    const innerAnalysis = extractInnerVisionAnalysisLocal(rawAnalysis);
+    console.log('[dispatch] polish32 inline Gemini analysis complete', {
+      jobId,
+      analysisKeys: Object.keys(innerAnalysis),
+      costUsd: vision.costUsd,
+    });
+
+    // Persist to BOTH concept.metadata.analysis (for the worker to
+    // read) and generation_jobs.metadata.analysis (for debugging).
+    try {
+      await db
+        .update(schema.concepts)
+        .set({
+          metadata: {
+            ...existingConceptMeta,
+            analysis: innerAnalysis,
+            analyzed_at: new Date().toISOString(),
+            analyzed_source: 'polish32-inline-dispatch',
+          },
+        })
+        .where(eq(schema.concepts.id, conceptId));
+      const jobRow = await db.query.generationJobs.findFirst({
+        where: eq(schema.generationJobs.id, jobId),
+        columns: { metadata: true },
+      });
+      const priorJobMeta = (jobRow?.metadata as Record<string, unknown> | null) ?? {};
+      await db
+        .update(schema.generationJobs)
+        .set({
+          metadata: {
+            ...priorJobMeta,
+            analysis: innerAnalysis,
+            analyzed_at: new Date().toISOString(),
+            analyzed_source: 'polish32-inline-dispatch',
+            vision_cost_usd: vision.costUsd,
+          },
+        })
+        .where(eq(schema.generationJobs.id, jobId));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      await markFailed('persist-analysis', message);
+      return { ok: false, errorMessage: `Could not persist Gemini analysis: ${message}` };
+    }
+  }
+
+  // Guard: the Node Inngest SDK silently drops events in production
+  // without INNGEST_EVENT_KEY (same trap the admin surface hits).
+  if (!process.env.INNGEST_EVENT_KEY && process.env.NODE_ENV === 'production') {
+    const message =
+      'INNGEST_EVENT_KEY is not set on this deployment. Without it, Inngest ' +
+      'events are silently dropped. Add it in Vercel (Settings → Environment ' +
+      'Variables → INNGEST_EVENT_KEY = evt_prod_...) and redeploy.';
+    await markFailed('inngest-event-key', message);
+    return { ok: false, errorMessage: message };
+  }
+
+  console.log('[dispatch] polish32 firing Inngest event', {
+    jobId,
+    eventName: 'generation/polish32-vidlab-variations.requested',
+  });
+  let inngestEventIds: string[] = [];
+  try {
+    const result = await inngest.send({
+      name: 'generation/polish32-vidlab-variations.requested',
+      data: { jobId, userId, mode },
+    });
+    inngestEventIds = result.ids ?? [];
+    console.log('[dispatch] polish32 Inngest event sent', {
+      jobId,
+      inngestEventIds,
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`[dispatch] polish32 inngest.send failed jobId=${jobId}: ${message}`);
+    await markFailed('inngest-send', message);
+    return { ok: false, errorMessage: `Could not dispatch generation job: ${message}` };
+  }
+
+  // Persist event ids on the job row so the operator can grep Inngest
+  // dashboard for the run id when a stall happens.
+  try {
+    const jobRow = await db.query.generationJobs.findFirst({
+      where: eq(schema.generationJobs.id, jobId),
+      columns: { metadata: true },
+    });
+    const priorJobMeta = (jobRow?.metadata as Record<string, unknown> | null) ?? {};
+    await db
+      .update(schema.generationJobs)
+      .set({
+        metadata: {
+          ...priorJobMeta,
+          inngest_event_ids: inngestEventIds,
+          inngest_dispatched_at: new Date().toISOString(),
+        },
+      })
+      .where(eq(schema.generationJobs.id, jobId));
+  } catch (err) {
+    console.warn(
+      `[dispatch] polish32 could not persist inngest_event_ids jobId=${jobId}: ` +
+        (err instanceof Error ? err.message : String(err)),
+    );
+  }
+
+  return { ok: true };
+}
+
+/**
+ * Local copy of packages/jobs/src/functions/analyze-concept.ts's
+ * extractInnerVisionAnalysis. Duplicated (not re-exported) because
+ * the server action can't pull from @mbb/jobs' private helpers; this
+ * is the same unwrap logic — Gemini wraps its structured output under
+ * a top-level `analysis` object plus a peer `draft_prompt` string;
+ * the worker reads `concept.metadata.analysis.persona` etc. at the
+ * flat shape, not double-nested.
+ */
+function extractInnerVisionAnalysisLocal(
+  visionAnalysis: Record<string, unknown> | null | undefined,
+): Record<string, unknown> {
+  if (!visionAnalysis || typeof visionAnalysis !== 'object') return {};
+  const inner = (visionAnalysis as Record<string, unknown>)['analysis'];
+  if (inner && typeof inner === 'object' && !Array.isArray(inner)) {
+    return inner as Record<string, unknown>;
+  }
+  const flat = { ...(visionAnalysis as Record<string, unknown>) };
+  delete flat['draft_prompt'];
+  return flat;
 }
 
 /**

@@ -22,12 +22,12 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // covered by the existing 28.\d+.\d+ arm above.
   });
 
-  it('is currently 31.0.75 (Polish-31.0.75 — fix Wan 4 dispatch chain. The polish32 descriptor declared requiredProviders: [] even though the chain actually needs user-BYOK Claude (variations worker PSYWAR script generator) + user-BYOK Gemini (analyze-concept vision). The simplified generate form bypassed its key gate on Wan 4, so operators without those keys submitted → analyze-concept marked row processing → downstream step threw NonRetriableError → logInngestFailure flipped to failed only after the retry window, during which the UI showed the job stuck at Processing with VidLab never called. Descriptor now declares its real required providers; form gates on Claude + Gemini before submit; createGenerationJobAction wraps sendGenerationJobEvent so an inngest.send throw flips the row to failed instead of leaving it queued.)', () => {
+  it('is currently 31.0.76 (Polish-31.0.76 — direct Wan 4 dispatch + aggressive error surfacing. Three attempts through analyze-concept → loadJobRoutingEvent → variations all silently stalled, so /concepts/[id]/generate now mirrors the admin/raw-ugc direct-dispatch path: Gemini Vision runs INLINE in the server action (no analyze-concept Inngest hop) and inngest.send fires generation/polish32-vidlab-variations.requested directly. Parent + per-variant workers wrap their body in try/catch — any throw writes metadata.lastError immediately with step + message + stack + timestamp so the Runs page can surface it without waiting for Inngest retries to exhaust. New red "Failed at step X" card at the top of /runs/[id] with a collapsible raw-JSON view. console.log breadcrumbs threaded through every dispatch + worker step so Vercel runtime logs show exactly where a stall lands next time.)', () => {
     // The value MUST match packages/shared/src/polish-version.ts.
     // Bumping the constant without updating this pin fails CI —
     // that's the point: a version bump is a deliberate act, not
     // a silent edit.
-    expect(POLISH_VERSION).toBe('31.0.75');
+    expect(POLISH_VERSION).toBe('31.0.76');
   });
 
   it('POLISH_RELEASE_NAME is a non-empty human-readable slug', () => {
