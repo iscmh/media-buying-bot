@@ -457,133 +457,254 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
       }
 
       // Step 5b: Upscale (parallel) + download + concat + silence-strip + upload.
+      // Polish-31.0.80: track per-clip outcome so the Runs page can
+      // show whether the final video is truly 1080p or silently fell
+      // back to 480p. Shape pinned in the UI reader.
+      type UpscaleOutcome = {
+        clipIndex: number;
+        outcome: 'succeeded' | 'timed_out' | 'errored' | 'disabled';
+        elapsedMs?: number;
+        errorMessage?: string;
+        sourceUrl: string;
+        upscaledUrl: string | null;
+        usedUrl: string;
+      };
       const upscaleEnabled = process.env.WAN_DISABLE_UPSCALE !== 'true';
-      const uploaded = await guardedStepRun(step, `wan-upscale-concat-${stepSuffix}`, async () => {
-        const apiKey = resolveVidlabApiKey();
+      const upscaleResult = await guardedStepRun(
+        step,
+        `wan-upscale-concat-${stepSuffix}`,
+        async () => {
+          const apiKey = resolveVidlabApiKey();
 
-        const upscaledUrls: string[] = new Array(clipVideoUrls.length);
-        if (!upscaleEnabled) {
-          console.log(
-            `[polish32-vidlab-variant] v${variantIndex} upscale SKIPPED (WAN_DISABLE_UPSCALE=true)`,
-          );
-          for (let i = 0; i < clipVideoUrls.length; i++) upscaledUrls[i] = clipVideoUrls[i]!;
-        } else {
-          await Promise.all(
-            clipVideoUrls.map(async (sourceUrl, ci) => {
-              const clipDuration = (chunks.durations as number[])[ci]!;
-              try {
-                const { generation } = await submitVidlabGeneration({
-                  userId,
-                  apiKey,
-                  model: 'vidlab-video-upscaler',
-                  input: {
-                    resolution: '1080p',
-                    duration: clipDuration,
-                    video: sourceUrl,
-                  },
-                  maxCostUsd: Math.max(0.1, clipDuration * 0.01 * 1.3),
-                  generationJobId: jobId,
-                });
+          const upscaledUrls: string[] = new Array(clipVideoUrls.length);
+          const outcomes: UpscaleOutcome[] = new Array(clipVideoUrls.length);
+          if (!upscaleEnabled) {
+            console.log(
+              `[polish32-vidlab-variant] v${variantIndex} upscale SKIPPED (WAN_DISABLE_UPSCALE=true)`,
+            );
+            for (let i = 0; i < clipVideoUrls.length; i++) {
+              const src = clipVideoUrls[i]!;
+              upscaledUrls[i] = src;
+              outcomes[i] = {
+                clipIndex: i,
+                outcome: 'disabled',
+                sourceUrl: src,
+                upscaledUrl: null,
+                usedUrl: src,
+              };
+            }
+          } else {
+            await Promise.all(
+              clipVideoUrls.map(async (sourceUrl, ci) => {
+                const clipDuration = (chunks.durations as number[])[ci]!;
                 const upscaleStartMs = Date.now();
-                const UPSCALE_HARD_TIMEOUT_MS = 8 * 60 * 1000;
-                while (Date.now() - upscaleStartMs < UPSCALE_HARD_TIMEOUT_MS) {
-                  try {
-                    const gen = await pollVidlabGeneration({
-                      userId,
-                      apiKey,
-                      generationId: generation.id,
-                      waitSeconds: 30,
-                      generationJobId: jobId,
-                    });
-                    if (gen.status === 'succeeded' && gen.outputs?.[0]?.url) {
-                      upscaledUrls[ci] = gen.outputs[0].url;
+                // Polish-31.0.80: bumped 8m → 12m. The whole function
+                // has Vercel maxDuration = 800s / 13.3m so we can't
+                // raise further without risking a hard Vercel kill.
+                const UPSCALE_HARD_TIMEOUT_MS = 12 * 60 * 1000;
+                try {
+                  console.log(
+                    `[polish32-vidlab-variant] v${variantIndex} upscale c${ci} SUBMIT ` +
+                      `(duration=${clipDuration}s, source=${sourceUrl.slice(0, 80)}...)`,
+                  );
+                  const { generation } = await submitVidlabGeneration({
+                    userId,
+                    apiKey,
+                    model: 'vidlab-video-upscaler',
+                    input: {
+                      resolution: '1080p',
+                      duration: clipDuration,
+                      video: sourceUrl,
+                    },
+                    maxCostUsd: Math.max(0.1, clipDuration * 0.01 * 1.3),
+                    generationJobId: jobId,
+                  });
+                  console.log(
+                    `[polish32-vidlab-variant] v${variantIndex} upscale c${ci} submitted ` +
+                      `gen=${generation.id} status=${generation.status}`,
+                  );
+                  let pollCount = 0;
+                  while (Date.now() - upscaleStartMs < UPSCALE_HARD_TIMEOUT_MS) {
+                    try {
+                      const gen = await pollVidlabGeneration({
+                        userId,
+                        apiKey,
+                        generationId: generation.id,
+                        waitSeconds: 30,
+                        generationJobId: jobId,
+                      });
+                      pollCount += 1;
+                      const elapsedS = Math.round((Date.now() - upscaleStartMs) / 1000);
                       console.log(
-                        `[polish32-vidlab-variant] v${variantIndex} upscaled c${ci} 480p → 1080p`,
+                        `[polish32-vidlab-variant] v${variantIndex} upscale c${ci} poll#${pollCount} ` +
+                          `status=${gen.status} elapsed=${elapsedS}s`,
                       );
-                      return;
+                      if (gen.status === 'succeeded' && gen.outputs?.[0]?.url) {
+                        const url = gen.outputs[0].url;
+                        upscaledUrls[ci] = url;
+                        outcomes[ci] = {
+                          clipIndex: ci,
+                          outcome: 'succeeded',
+                          elapsedMs: Date.now() - upscaleStartMs,
+                          sourceUrl,
+                          upscaledUrl: url,
+                          usedUrl: url,
+                        };
+                        console.log(
+                          `[polish32-vidlab-variant] v${variantIndex} upscaled c${ci} 480p → 1080p ` +
+                            `in ${elapsedS}s`,
+                        );
+                        return;
+                      }
+                      if (gen.status === 'failed') {
+                        const msg = gen.error?.message ?? 'unknown';
+                        console.warn(
+                          `[polish32-vidlab-variant] v${variantIndex} upscale c${ci} failed: ` +
+                            `${msg} — falling back to 480p`,
+                        );
+                        upscaledUrls[ci] = sourceUrl;
+                        outcomes[ci] = {
+                          clipIndex: ci,
+                          outcome: 'errored',
+                          elapsedMs: Date.now() - upscaleStartMs,
+                          errorMessage: msg.slice(0, 500),
+                          sourceUrl,
+                          upscaledUrl: null,
+                          usedUrl: sourceUrl,
+                        };
+                        return;
+                      }
+                    } catch (pollErr) {
+                      if (
+                        pollErr instanceof VidlabClientError &&
+                        pollErr.kind === 'vidlab_transient'
+                      ) {
+                        continue;
+                      }
+                      throw pollErr;
                     }
-                    if (gen.status === 'failed') {
-                      console.warn(
-                        `[polish32-vidlab-variant] v${variantIndex} upscale c${ci} failed: ` +
-                          `${gen.error?.message ?? 'unknown'} — falling back to 480p`,
-                      );
-                      upscaledUrls[ci] = sourceUrl;
-                      return;
-                    }
-                  } catch (pollErr) {
-                    if (
-                      pollErr instanceof VidlabClientError &&
-                      pollErr.kind === 'vidlab_transient'
-                    ) {
-                      continue;
-                    }
-                    throw pollErr;
                   }
+                  console.warn(
+                    `[polish32-vidlab-variant] v${variantIndex} upscale c${ci} timed out after ` +
+                      `${UPSCALE_HARD_TIMEOUT_MS / 60000}min — falling back to 480p`,
+                  );
+                  upscaledUrls[ci] = sourceUrl;
+                  outcomes[ci] = {
+                    clipIndex: ci,
+                    outcome: 'timed_out',
+                    elapsedMs: Date.now() - upscaleStartMs,
+                    sourceUrl,
+                    upscaledUrl: null,
+                    usedUrl: sourceUrl,
+                  };
+                } catch (err) {
+                  const msg = err instanceof Error ? err.message : String(err);
+                  console.warn(
+                    `[polish32-vidlab-variant] v${variantIndex} upscale c${ci} threw: ` +
+                      `${msg} — falling back to 480p`,
+                  );
+                  upscaledUrls[ci] = sourceUrl;
+                  outcomes[ci] = {
+                    clipIndex: ci,
+                    outcome: 'errored',
+                    elapsedMs: Date.now() - upscaleStartMs,
+                    errorMessage: msg.slice(0, 500),
+                    sourceUrl,
+                    upscaledUrl: null,
+                    usedUrl: sourceUrl,
+                  };
                 }
-                console.warn(
-                  `[polish32-vidlab-variant] v${variantIndex} upscale c${ci} timed out after ` +
-                    `${UPSCALE_HARD_TIMEOUT_MS / 60000}min — falling back to 480p`,
-                );
-                upscaledUrls[ci] = sourceUrl;
-              } catch (err) {
-                console.warn(
-                  `[polish32-vidlab-variant] v${variantIndex} upscale c${ci} threw: ` +
-                    `${err instanceof Error ? err.message : String(err)} — falling back to 480p`,
-                );
-                upscaledUrls[ci] = sourceUrl;
-              }
-            }),
-          );
-        }
-
-        const bufs: Array<{
-          buffer: Buffer;
-          trimEnd?: number;
-          inputDurationSeconds?: number;
-        }> = [];
-        for (let i = 0; i < upscaledUrls.length; i++) {
-          const url = upscaledUrls[i]!;
-          const res = await fetch(url);
-          if (!res.ok) {
-            throw new Error(`Download wan clip ${i} failed: HTTP ${res.status}`);
+              }),
+            );
           }
-          const buffer = Buffer.from(await res.arrayBuffer());
-          const isLast = i === upscaledUrls.length - 1;
-          const clipDuration = (chunks.durations as number[])[i]!;
-          const shouldTrim = !isLast && clipDuration >= 6;
-          bufs.push({
-            buffer,
-            ...(shouldTrim ? { trimEnd: 0.5, inputDurationSeconds: clipDuration } : {}),
+
+          const bufs: Array<{
+            buffer: Buffer;
+            trimEnd?: number;
+            inputDurationSeconds?: number;
+          }> = [];
+          for (let i = 0; i < upscaledUrls.length; i++) {
+            const url = upscaledUrls[i]!;
+            const res = await fetch(url);
+            if (!res.ok) {
+              throw new Error(`Download wan clip ${i} failed: HTTP ${res.status}`);
+            }
+            const buffer = Buffer.from(await res.arrayBuffer());
+            const isLast = i === upscaledUrls.length - 1;
+            const clipDuration = (chunks.durations as number[])[i]!;
+            const shouldTrim = !isLast && clipDuration >= 6;
+            bufs.push({
+              buffer,
+              ...(shouldTrim ? { trimEnd: 0.5, inputDurationSeconds: clipDuration } : {}),
+            });
+          }
+          const concat = await trimAndConcatVideos(bufs);
+          if (!concat.wasConcatenated && bufs.length > 1) {
+            throw new Error(
+              `Local ffmpeg concat failed: ${concat.error ?? 'unknown'} (${bufs.length} clips)`,
+            );
+          }
+          const stripped = await removeSilencesFromMp4(concat.buffer, {
+            minSilenceSec: 1.2,
+            thresholdDb: -30,
           });
-        }
-        const concat = await trimAndConcatVideos(bufs);
-        if (!concat.wasConcatenated && bufs.length > 1) {
-          throw new Error(
-            `Local ffmpeg concat failed: ${concat.error ?? 'unknown'} (${bufs.length} clips)`,
-          );
-        }
-        const stripped = await removeSilencesFromMp4(concat.buffer, {
-          minSilenceSec: 1.2,
-          thresholdDb: -30,
-        });
-        if (stripped.wasProcessed) {
-          console.log(
-            `[polish32-vidlab-variant] v${variantIndex} wan silence-strip removed ` +
-              `${stripped.numCuts} gaps totaling ${stripped.silencesRemovedMs}ms`,
-          );
-        }
-        const r = await uploadGeneratedVideoFromBuffer({
-          userId,
-          jobId,
-          buffer: stripped.buffer,
-          filename: `polish32-var${variantIndex}-wan-4-preview`,
-        });
-        return safeInngestStepReturn({
-          path: r.path,
-          publicUrl: r.publicUrl,
-          sizeBytes: r.sizeBytes,
-        });
-      });
+          if (stripped.wasProcessed) {
+            console.log(
+              `[polish32-vidlab-variant] v${variantIndex} wan silence-strip removed ` +
+                `${stripped.numCuts} gaps totaling ${stripped.silencesRemovedMs}ms`,
+            );
+          }
+          const r = await uploadGeneratedVideoFromBuffer({
+            userId,
+            jobId,
+            buffer: stripped.buffer,
+            filename: `polish32-var${variantIndex}-wan-4-preview`,
+          });
+          return safeInngestStepReturn({
+            path: r.path,
+            publicUrl: r.publicUrl,
+            sizeBytes: r.sizeBytes,
+            upscaleOutcomes: outcomes,
+          });
+        },
+      );
+      const uploaded = upscaleResult;
+      const upscaleOutcomes = (upscaleResult.upscaleOutcomes ?? []) as UpscaleOutcome[];
+
+      // Polish-31.0.80: aggregate per-clip outcomes → summary + raw list,
+      // written to metadata so the Runs page can show a 1080p quality
+      // indicator instead of users guessing from the final render.
+      const summaryCounts = upscaleOutcomes.reduce(
+        (acc, o) => {
+          acc[o.outcome] = (acc[o.outcome] ?? 0) + 1;
+          return acc;
+        },
+        {} as Record<string, number>,
+      );
+      const totalClips = upscaleOutcomes.length;
+      const succeededClips = summaryCounts['succeeded'] ?? 0;
+      const timedOutClips = summaryCounts['timed_out'] ?? 0;
+      const erroredClips = summaryCounts['errored'] ?? 0;
+      const disabledClips = summaryCounts['disabled'] ?? 0;
+      const overallStatus: 'all_succeeded' | 'partial_fallback' | 'all_failed' | 'disabled' =
+        disabledClips === totalClips && totalClips > 0
+          ? 'disabled'
+          : succeededClips === totalClips && totalClips > 0
+            ? 'all_succeeded'
+            : succeededClips === 0
+              ? 'all_failed'
+              : 'partial_fallback';
+      const upscaleSummary = {
+        totalClips,
+        succeededClips,
+        timedOutClips,
+        erroredClips,
+        disabled: overallStatus === 'disabled',
+        overallStatus,
+      };
+      console.log(
+        `[polish32-vidlab-variant] v${variantIndex} upscale summary: ${JSON.stringify(upscaleSummary)}`,
+      );
 
       // ───── Step 6: Persist the creative row ─────
       await guardedStepRun(step, `persist-creative-${stepSuffix}`, async () => {
@@ -619,6 +740,9 @@ export const generatePolish32VidlabVariant = inngest.createFunction(
           [`polish32_var_${variantIndex}_video_url`]: uploaded.publicUrl,
           [`polish32_var_${variantIndex}_clip_count`]: clipCount,
           [`polish32_var_${variantIndex}_cost_usd_estimated`]: variantCost,
+          // Polish-31.0.80: upscale status visibility
+          [`polish32_variant_${variantIndex}_upscale_outcomes`]: upscaleOutcomes,
+          [`polish32_variant_${variantIndex}_upscale_summary`]: upscaleSummary,
         });
         return safeInngestStepReturn({ ok: true });
       });

@@ -247,6 +247,49 @@ export default async function JobReviewPage({ params }: Props) {
   const jobPipelineEnum = pipelineFromString(job.pickedPipeline);
   const jobPipelineDesc = jobPipelineEnum ? describePipeline(jobPipelineEnum) : null;
 
+  // Polish-31.0.80: pull every per-variant upscale_summary off the
+  // metadata so the Runs page can show a 1080p quality indicator
+  // (green / yellow / red / gray) beside each variant. The sub-
+  // worker (generate-polish32-vidlab-variant.ts) writes these keys
+  // under polish32_variant_${i}_upscale_summary +
+  // polish32_variant_${i}_upscale_outcomes. Forward-only: a run
+  // that completed before 31.0.80 shipped has no fields and the
+  // indicator stays hidden.
+  type UpscaleSummary = {
+    totalClips: number;
+    succeededClips: number;
+    timedOutClips: number;
+    erroredClips: number;
+    disabled: boolean;
+    overallStatus: 'all_succeeded' | 'partial_fallback' | 'all_failed' | 'disabled';
+  };
+  type UpscaleOutcome = {
+    clipIndex: number;
+    outcome: 'succeeded' | 'timed_out' | 'errored' | 'disabled';
+    elapsedMs?: number;
+    errorMessage?: string;
+    sourceUrl: string;
+    upscaledUrl: string | null;
+    usedUrl: string;
+  };
+  const upscaleByVariant: Array<{
+    variantIndex: number;
+    summary: UpscaleSummary;
+    outcomes: UpscaleOutcome[];
+  }> = [];
+  for (const [k, v] of Object.entries(jobMetadata)) {
+    const m = k.match(/^polish32_variant_(\d+)_upscale_summary$/);
+    if (!m || !v || typeof v !== 'object') continue;
+    const vi = Number(m[1]);
+    const outcomesRaw = jobMetadata[`polish32_variant_${vi}_upscale_outcomes`];
+    upscaleByVariant.push({
+      variantIndex: vi,
+      summary: v as UpscaleSummary,
+      outcomes: Array.isArray(outcomesRaw) ? (outcomesRaw as UpscaleOutcome[]) : [],
+    });
+  }
+  upscaleByVariant.sort((a, b) => a.variantIndex - b.variantIndex);
+
   return (
     <AppShell crumbs={[{ label: 'Runs' }, { label: job.id.slice(0, 8) }]} contentClass="max-w-5xl">
       <PageHeader
@@ -433,6 +476,58 @@ export default async function JobReviewPage({ params }: Props) {
             </ul>
           );
         })()}
+        {/* Polish-31.0.80: 1080p upscale quality indicator per variant.
+            Previously the upscale path silently fell back to 480p on
+            timeout/error and the operator had no visibility — the final
+            video looked like 480p and they'd blame the pipeline. Now
+            one labeled chip per variant, color-coded by overallStatus. */}
+        {upscaleByVariant.length > 0 && (
+          <div className="mt-4 space-y-1.5">
+            {upscaleByVariant.map(({ variantIndex, summary, outcomes }) => {
+              const { overallStatus, totalClips, succeededClips } = summary;
+              const colorClass =
+                overallStatus === 'all_succeeded'
+                  ? 'border-[color:var(--accent-positive,#1e8a3c)] text-[color:var(--accent-positive,#1e8a3c)] bg-[color:var(--accent-positive,#1e8a3c)]/10'
+                  : overallStatus === 'partial_fallback'
+                    ? 'border-[color:var(--accent-warning,#a68a00)] text-[color:var(--accent-warning,#a68a00)] bg-[color:var(--accent-warning,#a68a00)]/10'
+                    : overallStatus === 'all_failed'
+                      ? 'border-[color:var(--accent-negative)] text-[color:var(--accent-negative)] bg-[color:var(--accent-negative)]/10'
+                      : 'border-fg-subtle text-fg-subtle bg-bg-elevated';
+              const label =
+                overallStatus === 'all_succeeded'
+                  ? `✓ 1080p upscale complete (${succeededClips}/${totalClips} clips)`
+                  : overallStatus === 'partial_fallback'
+                    ? `⚠ 1080p upscale partial — ${succeededClips}/${totalClips} clips upscaled, rest at 480p`
+                    : overallStatus === 'all_failed'
+                      ? `✗ Upscale failed — all ${totalClips} clips using 480p source. See logs.`
+                      : `Upscale disabled via WAN_DISABLE_UPSCALE env`;
+              return (
+                <details
+                  key={variantIndex}
+                  className={`rounded-md border px-3 py-2 text-xs ${colorClass}`}
+                >
+                  <summary className="cursor-pointer font-medium">
+                    <span className="text-fg-subtle mr-2 font-mono">v{variantIndex}</span>
+                    {label}
+                  </summary>
+                  {outcomes.length > 0 && (
+                    <ul className="text-fg mt-2 space-y-0.5 font-mono text-[11px]">
+                      {outcomes.map((o) => (
+                        <li key={o.clipIndex} className="break-words">
+                          c{o.clipIndex}: {o.outcome}
+                          {typeof o.elapsedMs === 'number'
+                            ? ` · ${Math.round(o.elapsedMs / 1000)}s`
+                            : ''}
+                          {o.errorMessage ? ` · ${o.errorMessage}` : ''}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </details>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {isProcessing && (
