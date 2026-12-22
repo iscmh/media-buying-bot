@@ -32,6 +32,12 @@ const sharedMetadata = {
   originalCpaUsd: z.coerce.number().nonnegative().max(10_000).optional(),
   originalRoas: z.coerce.number().nonnegative().max(100).optional(),
   description: z.string().max(2000).optional(),
+  // Polish-31.0.73: optional free-form direction for the AI variations
+  // worker ("keep the same actress ethnicity", "target older audience",
+  // etc). Stored on the concept row's metadata.prompt_hint slot; the
+  // variations worker picks it up later without needing to join on
+  // generation_jobs.
+  promptHint: z.string().max(2000).optional(),
 };
 
 export const StaticConceptInputSchema = z.object({

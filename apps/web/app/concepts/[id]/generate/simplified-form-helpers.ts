@@ -153,6 +153,20 @@ export function estimatePolish28CostPerVariantUsd(): { usd: number } {
   return { usd: 2.26 };
 }
 
+// Polish-31.0.73: VidLab Wan 4 Preview — user-facing UGC pipeline.
+// Platform-key VIDLAB_API_KEY covers the render; no user BYOK required
+// for video. The parent variations worker still uses the user's Claude
+// key (PIVOT 5 will route Claude through VidLab too).
+export const POLISH32_VIDLAB_WAN4_PIPELINE_ID = 'polish32_vidlab_wan_4_preview' as const;
+export const POLISH32_VIDLAB_WAN4_DISPLAY_NAME = 'Wan 4 Preview';
+export const POLISH32_VIDLAB_WAN4_DESCRIPTION =
+  'VidLab Creator UGC. Fresh persona + script per variant, rendered end-to-end on VidLab.';
+export const POLISH32_VIDLAB_WAN4_MODEL_CHOICE = 'wan-4-preview' as const;
+/** Per-variant retail cost — ~$2.19 per 60s ad on VidLab Wan 4 Preview. */
+export function estimatePolish32VidlabWan4CostPerVariantUsd(): { usd: number } {
+  return { usd: 2.19 };
+}
+
 // Polish-28.3.0 Commit 86: variations pipeline picker.
 export const POLISH28_VARIATIONS_PIPELINE_ID = 'polish28_variations_ugc' as const;
 export const POLISH28_VARIATIONS_DISPLAY_NAME = 'Instant UGC (Variations)';
@@ -426,6 +440,13 @@ export interface SimplifiedFormState {
    */
   polish31HeygenSelected?: boolean;
   /**
+   * Polish-31.0.73: VidLab Wan 4 Preview flag. Platform-key UGC
+   * pipeline — no BYOK required for video. Routes to
+   * generation/polish32-vidlab-variations.requested via the
+   * polish32_vidlab_wan_4_preview descriptor. Mutually exclusive.
+   */
+  polish32VidlabWan4Selected?: boolean;
+  /**
    * Polish-25.3 Commit 18b: OpenAI gpt-image-2 static ad flag.
    * Mutually exclusive with polish23Selected / polish25Selected /
    * polish26Selected / modelId. Companion field `staticOpenaiQuality`
@@ -463,6 +484,7 @@ export function canSubmitState(state: SimplifiedFormState): boolean {
     state.polish29VariationsSelected === true ||
     state.polish30OmniSelected === true ||
     state.polish31HeygenSelected === true ||
+    state.polish32VidlabWan4Selected === true ||
     state.staticOpenaiSelected === true;
   if (!hasPickedPipeline && state.modelId == null) return false;
   if (!Number.isInteger(state.variantCount) || state.variantCount < SIMPLIFIED_MIN_VARIANTS) {
@@ -532,6 +554,15 @@ export function buildSubmissionFormData(input: {
   // because no metadata.model_id is set. Cleaner than adding
   // polish23 as a synthetic VideoModelId, which would tangle two
   // descriptor systems.
+  if (input.state.polish32VidlabWan4Selected === true) {
+    // Polish-31.0.73: VidLab Wan 4 Preview — the user-facing UGC path.
+    // Dispatches via descriptor's workerEvent
+    // (generation/polish32-vidlab-variations.requested). Model choice
+    // hardcoded to wan-4-preview via job.metadata.model_choice.
+    fd.set('pipeline', POLISH32_VIDLAB_WAN4_PIPELINE_ID);
+    fd.set('modelChoice', POLISH32_VIDLAB_WAN4_MODEL_CHOICE);
+    return fd;
+  }
   if (input.state.polish31HeygenSelected === true) {
     // Polish-30.0.0 Commit 172: HeyGen Video 1.0 convergence pipeline.
     // Routes to generation/polish31-heygen-video.requested. No tier

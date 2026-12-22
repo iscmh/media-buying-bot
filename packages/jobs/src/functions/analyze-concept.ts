@@ -229,7 +229,11 @@ export const analyzeConcept = inngest.createFunction(
         // concept.metadata.analysis.persona (same shape as polish28/29)
         // for its Nano Banana Pro char still prompt, and
         // concept.metadata.analysis.duration_seconds for clip-count math.
-        picked === 'polish31_heygen_video';
+        picked === 'polish31_heygen_video' ||
+        // Polish-31.0.73: VidLab Wan 4 Preview parent variations worker
+        // reads concept.metadata.analysis (persona + script source) to
+        // feed Claude's PSYWAR persona+script batch generator.
+        picked === 'polish32_vidlab_wan_4_preview';
       const visionSystemPrompt = usesPolish23Vision
         ? POLISH23_VISION_SYSTEM_PROMPT
         : UGC_DECONSTRUCTOR_SYSTEM_PROMPT;
@@ -447,6 +451,10 @@ async function loadJobRoutingEvent(jobId: string): Promise<
   | 'generation/polish30-omni-variations.requested'
   // Polish-30.0.0 Commit 172: HeyGen Video 1.0 UGC variations.
   | 'generation/polish31-heygen-video.requested'
+  // Polish-31.0.73: VidLab Wan 4 Preview (platform-key UGC). Descriptor
+  // returns this event; typing it here keeps analyze-concept in lockstep
+  // with pipeline-descriptors.ts.
+  | 'generation/polish32-vidlab-variations.requested'
 > {
   try {
     const db = getDb();

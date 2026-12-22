@@ -198,7 +198,12 @@ export type PipelineType =
   // Video 1.0 reference_to_video clips (8s each, scene + subject + sound
   // + lip-sync in one pass) → local ffmpeg trim+concat → composite.
   // Promo pricing $0.01/sec through October 2026 → ~$0.08 per 8s clip.
-  | 'polish31_heygen_video';
+  | 'polish31_heygen_video'
+  // Polish-31.0.73: VidLab Wan 4 Preview. The user-facing UGC pipeline.
+  // VidLab's unified Creator UGC API — platform key (VIDLAB_API_KEY) so
+  // users don't need BYOK for the render. ~$2.19 per 60s ad (ugc-image-1
+  // start frame + chunked wan-4-preview clips + trim+concat).
+  | 'polish32_vidlab_wan_4_preview';
 
 export interface EstimateInput {
   conceptType: ConceptType;
@@ -704,6 +709,17 @@ function estimateByPipeline(
       breakdown.push({
         item: `Storage (${variantCount} × $${V29_STORAGE.toFixed(2)})`,
         cost: round4(variantCount * V29_STORAGE),
+      });
+      break;
+    }
+    case 'polish32_vidlab_wan_4_preview': {
+      // Polish-31.0.73: VidLab Wan 4 Preview. Platform-key pipeline —
+      // user pays VidLab-side only ($0.09 start frame + $0.20 per 10s
+      // chunk). ~$2.19 per 60s ad.
+      const VIDLAB_PER_VARIANT_USD = 2.19;
+      breakdown.push({
+        item: `VidLab Wan 4 Preview (${variantCount} × $${VIDLAB_PER_VARIANT_USD.toFixed(2)})`,
+        cost: round4(variantCount * VIDLAB_PER_VARIANT_USD),
       });
       break;
     }

@@ -22,17 +22,12 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // covered by the existing 28.\d+.\d+ arm above.
   });
 
-  it('is currently 31.0.72 (Polish-31 full refactor — dead-code delete pass: legacy BYOK pipelines (HeyGen/MakeUGC/Hedra/ElevenLabs/WaveSpeedAI/Arcads/Creatify/useapi.net/Topview) stripped from the codebase. VidLab wan-4-preview is the single surviving UGC pipeline; AIProviderName narrowed to openai|replicate; registry trimmed to the two live BYOK providers; raw-ugc admin picker narrowed to one model; polish23/25/26/28*/29*/30*/31-heygen-video workers and their helper libs/tests deleted. DB-side pg enum retains legacy provider values for historical audit rows.)', () => {
+  it('is currently 31.0.73 (Polish-31.0.73 — wire Wan 4 into the user-facing /concepts/[id]/generate form. Rebuilds the simplified generate form around ONE UGC option (VidLab Wan 4 Preview, platform-key VIDLAB_API_KEY, no user BYOK gate) + keeps the Static ad path unchanged. Registers polish32_vidlab_wan_4_preview pipeline descriptor so dispatch + coverage tests stay green. /concepts/new form stripped to Name + optional Prompt hint — niche/sourcePlatform/offerUrl/originalCpaUsd/originalRoas/notes deleted. /settings/connections Providers tab: alternate-pipelines collapsible removed; provider descriptions genericized.)', () => {
     // The value MUST match packages/shared/src/polish-version.ts.
     // Bumping the constant without updating this pin fails CI —
     // that's the point: a version bump is a deliberate act, not
     // a silent edit.
-    //
-    // 31.0.0 is a MAJOR bump: VidLab unified API replaces the
-    // 4-key BYOK wall (HeyGen + Nano Banana + Seedance + Google
-    // Flow). Older pipelines stay on disk for rollback until PIVOT
-    // 4 flips the generate-form default + hides their cards.
-    expect(POLISH_VERSION).toBe('31.0.72');
+    expect(POLISH_VERSION).toBe('31.0.73');
   });
 
   it('POLISH_RELEASE_NAME is a non-empty human-readable slug', () => {

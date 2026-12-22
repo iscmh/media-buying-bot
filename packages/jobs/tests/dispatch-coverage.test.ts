@@ -62,10 +62,11 @@ describe('Polish-19.2.1: dispatch coverage between PipelineType and registered w
     const knownNonPipelineEvents = new Set([
       'generation/static.requested', // routed by sendGenerationJobEvent when conceptType=static
       'generation/nano-banana.requested', // routed by analyze-concept for static-image concepts
-      // Polish-31.0.72: VidLab wan-4-preview pipeline — the single
-      // surviving UGC backend. Parent variations worker + per-variant
-      // sub-worker dispatch outside the legacy PipelineType chain.
-      'generation/polish32-vidlab-variations.requested',
+      // Polish-31.0.73: VidLab Wan 4 Preview parent event is now a
+      // proper PipelineType (polish32_vidlab_wan_4_preview) so it maps
+      // through descriptor.workerEvent; the per-variant sub-worker
+      // event is still dispatched outside the PipelineType chain
+      // (fanned out from the parent variations worker + admin/raw-ugc).
       'generation/polish32-vidlab-variant.requested',
     ]);
     const allDescriptorEvents: ReadonlySet<string> = new Set<string>(

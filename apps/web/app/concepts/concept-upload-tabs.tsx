@@ -3,17 +3,9 @@
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
 import { FileVideo, ImageIcon, Upload, X } from 'lucide-react';
-import { NICHE_TAGS_LIST, SOURCE_PLATFORMS_LIST } from '@mbb/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { cn } from '@/lib/utils';
 import { confirmConceptUpload, createConceptUploadUrl } from './actions';
@@ -52,8 +44,6 @@ function ConceptUploadForm({ contentType }: { contentType: 'static' | 'ugc' }) {
   const [pending, startTransition] = React.useTransition();
   const [file, setFile] = React.useState<File | null>(null);
   const [name, setName] = React.useState<string>('');
-  const [niche, setNiche] = React.useState<string>('');
-  const [platform, setPlatform] = React.useState<string>('');
   const formRef = React.useRef<HTMLFormElement>(null);
 
   // Auto-fill the name from the filename on first pick. If the user
@@ -95,15 +85,11 @@ function ConceptUploadForm({ contentType }: { contentType: 'static' | 'ugc' }) {
       staticHeadline: stringFromForm(fd, 'staticHeadline'),
       staticPrimaryText: stringFromForm(fd, 'staticPrimaryText'),
       staticDescription: stringFromForm(fd, 'staticDescription'),
-      ugcOriginalScript: stringFromForm(fd, 'ugcOriginalScript'),
-      offerUrl: stringFromForm(fd, 'offerUrl'),
-      originalCpaUsd: stringFromForm(fd, 'originalCpaUsd'),
-      originalRoas: stringFromForm(fd, 'originalRoas'),
-      description: stringFromForm(fd, 'description'),
+      // Polish-31.0.73: optional free-form direction for the variations
+      // worker. Stored on the concept row's metadata.prompt_hint slot.
+      promptHint: stringFromForm(fd, 'promptHint'),
     };
     const finalName = name.trim().length > 0 ? name.trim() : undefined;
-    const nicheTag = niche || undefined;
-    const sourcePlatform = platform || undefined;
 
     startTransition(async () => {
       setError(null);
@@ -208,8 +194,6 @@ function ConceptUploadForm({ contentType }: { contentType: 'static' | 'ugc' }) {
           fileContentType: file.type,
           filename: file.name,
           name: finalName,
-          nicheTag,
-          sourcePlatform,
           ...metadata,
         });
         if (!confirmed || !confirmed.ok || !confirmed.conceptId) {
@@ -276,65 +260,21 @@ function ConceptUploadForm({ contentType }: { contentType: 'static' | 'ugc' }) {
           point of the pipeline is that the user just uploads the
           winning ad and the bot figures out the script. */}
 
-      {/*
-       * Polish-15 Fix 3: every field below is optional metadata used
-       * by downstream analytics + Phase-4 decision-engine routing,
-       * but isn't required to upload + generate. Hide behind an
-       * Advanced disclosure so first-time users land on the minimal
-       * "video + name (+ static copy)" flow. State doesn't persist —
-       * each page visit starts collapsed.
-       */}
-      <details className="group">
-        <summary className="text-fg-muted hover:text-fg cursor-pointer select-none text-xs">
-          <span className="group-open:hidden">
-            Advanced (niche, source, offer URL, metrics, notes)
-          </span>
-          <span className="hidden group-open:inline">Advanced</span>
-        </summary>
-        <div className="mt-4 space-y-4">
-          {/* Niche + Source platform side by side on md+. */}
-          <div className="grid gap-4 md:grid-cols-2">
-            <SelectField
-              name="nicheTag"
-              label="Niche"
-              options={NICHE_TAGS_LIST}
-              value={niche}
-              onChange={setNiche}
-              placeholder="Pick a niche"
-            />
-            <SelectField
-              name="sourcePlatform"
-              label="Source platform"
-              options={SOURCE_PLATFORMS_LIST}
-              value={platform}
-              onChange={setPlatform}
-              placeholder="Where it ran"
-            />
-          </div>
-
-          <FormField name="offerUrl" label="Offer URL (optional)" type="url" />
-
-          {/* Original CPA + Original ROAS side by side on md+. */}
-          <div className="grid gap-4 md:grid-cols-2">
-            <FormField
-              name="originalCpaUsd"
-              label="Original CPA (USD, optional)"
-              type="number"
-              step="0.01"
-              mono
-            />
-            <FormField
-              name="originalRoas"
-              label="Original ROAS (optional)"
-              type="number"
-              step="0.01"
-              mono
-            />
-          </div>
-
-          <FormField name="description" label="Notes (optional)" textarea maxLength={2000} />
-        </div>
-      </details>
+      {/* Polish-31.0.73: niche / source platform / offer URL / CPA / ROAS /
+          notes fields removed — user flagged them as busywork for the
+          Wan 4 variations flow. Single optional textarea replaces them:
+          free-form direction passed to the variations worker. */}
+      <div className="space-y-1.5">
+        <Label htmlFor="promptHint">Prompt hint (optional)</Label>
+        <textarea
+          id="promptHint"
+          name="promptHint"
+          rows={3}
+          maxLength={2000}
+          placeholder="Optional — any specific direction for the AI? e.g., 'keep the same actress ethnicity, target older audience'"
+          className="border-input bg-bg-elevated text-fg placeholder:text-fg-subtle focus:ring-ring min-h-[80px] w-full rounded-md border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-offset-1"
+        />
+      </div>
 
       {error && (
         <p className="text-sm text-[color:var(--destructive-color)]" role="alert">
@@ -505,15 +445,6 @@ function FormField({
   );
 }
 
-interface SelectFieldProps {
-  name: string;
-  label: string;
-  options: readonly string[];
-  value: string;
-  onChange: (next: string) => void;
-  placeholder: string;
-}
-
 function stringFromForm(fd: FormData, key: string): string | undefined {
   const v = fd.get(key);
   if (typeof v !== 'string') return undefined;
@@ -525,27 +456,4 @@ function stripExtension(filename: string): string {
   const idx = filename.lastIndexOf('.');
   const base = idx > 0 ? filename.slice(0, idx) : filename;
   return base.split(/[\\/]/).pop()!.trim().slice(0, 120) || 'Untitled concept';
-}
-
-function SelectField({ name, label, options, value, onChange, placeholder }: SelectFieldProps) {
-  return (
-    <div className="space-y-1.5">
-      <Label htmlFor={name}>{label}</Label>
-      <Select value={value} onValueChange={onChange}>
-        <SelectTrigger id={name}>
-          <SelectValue placeholder={placeholder} />
-        </SelectTrigger>
-        <SelectContent>
-          {options.map((o) => (
-            <SelectItem key={o} value={o}>
-              {o}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      {/* Hidden mirror — the shadcn Select isn't a native form element,
-          so we relay the value through a hidden input for FormData. */}
-      <input type="hidden" name={name} value={value} />
-    </div>
-  );
 }

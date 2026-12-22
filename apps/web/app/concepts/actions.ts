@@ -70,12 +70,8 @@ export async function createConceptAction(formData: FormData): Promise<CreateCon
     staticPrimaryText: stringField(formData, 'staticPrimaryText'),
     staticDescription: stringField(formData, 'staticDescription'),
     ugcOriginalScript: stringField(formData, 'ugcOriginalScript'),
-    nicheTag: stringField(formData, 'nicheTag'),
-    sourcePlatform: stringField(formData, 'sourcePlatform'),
-    offerUrl: stringField(formData, 'offerUrl'),
-    originalCpaUsd: stringField(formData, 'originalCpaUsd'),
-    originalRoas: stringField(formData, 'originalRoas'),
-    description: stringField(formData, 'description'),
+    // Polish-31.0.73: optional operator direction for variations worker.
+    promptHint: stringField(formData, 'promptHint'),
   };
 
   const schemaForType = contentType === 'static' ? StaticConceptInputSchema : UgcConceptInputSchema;
@@ -146,16 +142,13 @@ export async function createConceptAction(formData: FormData): Promise<CreateCon
     contentType: data.contentType,
     name,
     fileUrl: storagePath,
-    description: data.description ?? null,
-    nicheTag: data.nicheTag ?? null,
-    sourcePlatform: data.sourcePlatform ?? null,
-    offerUrl: data.offerUrl ? data.offerUrl : null,
-    originalCpaUsd: data.originalCpaUsd != null ? data.originalCpaUsd.toFixed(2) : null,
-    originalRoas: data.originalRoas != null ? data.originalRoas.toFixed(2) : null,
     staticHeadline: data.contentType === 'static' ? data.staticHeadline : null,
     staticPrimaryText: data.contentType === 'static' ? data.staticPrimaryText : null,
     staticDescription: data.contentType === 'static' ? (data.staticDescription ?? null) : null,
     ugcOriginalScript: data.contentType === 'ugc' ? (data.ugcOriginalScript ?? null) : null,
+    // Polish-31.0.73: prompt_hint lives on the jsonb metadata column so
+    // the variations worker picks it up via concept.metadata.prompt_hint.
+    ...(data.promptHint ? { metadata: { prompt_hint: data.promptHint } } : {}),
     status: 'approved', // operator uploaded it; we trust it for generation
   });
 
@@ -165,8 +158,6 @@ export async function createConceptAction(formData: FormData): Promise<CreateCon
     eventData: {
       concept_id: conceptId,
       content_type: data.contentType,
-      niche_tag: data.nicheTag ?? null,
-      source_platform: data.sourcePlatform ?? null,
       file_size_bytes: file.size,
       _meta: await auditMetaFromHeaders(),
     },
@@ -315,19 +306,14 @@ export interface ConfirmConceptUploadInput {
   fileContentType: string;
   filename: string;
   name?: string;
-  nicheTag?: string;
-  sourcePlatform?: string;
   // Static-only metadata
   staticHeadline?: string;
   staticPrimaryText?: string;
   staticDescription?: string;
   // UGC-only metadata
   ugcOriginalScript?: string;
-  // Shared
-  offerUrl?: string;
-  originalCpaUsd?: string;
-  originalRoas?: string;
-  description?: string;
+  // Polish-31.0.73: optional free-form direction for the variations worker.
+  promptHint?: string;
 }
 
 export interface ConfirmConceptUploadResult {
@@ -363,12 +349,7 @@ export async function confirmConceptUpload(
     staticPrimaryText: input.staticPrimaryText,
     staticDescription: input.staticDescription,
     ugcOriginalScript: input.ugcOriginalScript,
-    nicheTag: input.nicheTag,
-    sourcePlatform: input.sourcePlatform,
-    offerUrl: input.offerUrl,
-    originalCpaUsd: input.originalCpaUsd,
-    originalRoas: input.originalRoas,
-    description: input.description,
+    promptHint: input.promptHint,
   };
   const schemaForType =
     input.contentType === 'static' ? StaticConceptInputSchema : UgcConceptInputSchema;
@@ -417,16 +398,12 @@ export async function confirmConceptUpload(
       contentType: data.contentType,
       name,
       fileUrl: input.storagePath,
-      description: data.description ?? null,
-      nicheTag: data.nicheTag ?? null,
-      sourcePlatform: data.sourcePlatform ?? null,
-      offerUrl: data.offerUrl ? data.offerUrl : null,
-      originalCpaUsd: data.originalCpaUsd != null ? data.originalCpaUsd.toFixed(2) : null,
-      originalRoas: data.originalRoas != null ? data.originalRoas.toFixed(2) : null,
       staticHeadline: data.contentType === 'static' ? data.staticHeadline : null,
       staticPrimaryText: data.contentType === 'static' ? data.staticPrimaryText : null,
       staticDescription: data.contentType === 'static' ? (data.staticDescription ?? null) : null,
       ugcOriginalScript: data.contentType === 'ugc' ? (data.ugcOriginalScript ?? null) : null,
+      // Polish-31.0.73: prompt_hint on the jsonb metadata column.
+      ...(data.promptHint ? { metadata: { prompt_hint: data.promptHint } } : {}),
       status: 'approved',
     });
   } catch (err) {
@@ -442,8 +419,6 @@ export async function confirmConceptUpload(
     eventData: {
       concept_id: input.conceptId,
       content_type: data.contentType,
-      niche_tag: data.nicheTag ?? null,
-      source_platform: data.sourcePlatform ?? null,
       file_content_type: input.fileContentType,
       via: 'signed_url',
       _meta: await auditMetaFromHeaders(),

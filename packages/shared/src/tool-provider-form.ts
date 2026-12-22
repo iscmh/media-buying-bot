@@ -44,16 +44,15 @@ export const TOOL_PROVIDER_META: Record<
 > = {
   gemini: {
     label: 'Gemini',
-    role: 'Vision + image gen',
-    description:
-      'Used for concept analysis (UGC vision deconstruction) and static image generation.',
+    role: 'Generation',
+    description: 'Used internally for generation.',
     apiDocsUrl: 'https://ai.google.dev/gemini-api/docs/api-key',
     keyHint: 'Generate at aistudio.google.com → "Get API key". Starts with AI...',
   },
   claude: {
     label: 'Claude',
-    role: 'Copy + prompt refinement',
-    description: 'Used for static ad copy generation and UGC prompt refinement.',
+    role: 'Generation',
+    description: 'Used internally for generation.',
     apiDocsUrl: 'https://docs.anthropic.com/en/api/getting-started',
     keyHint: 'Generate at console.anthropic.com → API Keys. Starts with sk-ant-...',
   },

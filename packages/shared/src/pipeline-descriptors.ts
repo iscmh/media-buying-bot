@@ -70,7 +70,9 @@ export interface PipelineDescriptor {
     // Polish-30.0.0 Commit 172: HeyGen Video 1.0 convergence pipeline.
     // ONE API call per clip renders subject + setting + sound + lip-sync
     // in a single pass.
-    | 'generation/polish31-heygen-video.requested';
+    | 'generation/polish31-heygen-video.requested'
+    // Polish-31.0.73: VidLab Wan 4 Preview. Platform-key UGC pipeline.
+    | 'generation/polish32-vidlab-variations.requested';
   /** providers the user MUST have connected for this pipeline to work. */
   requiredProviders: Array<
     | 'heygen'
@@ -246,6 +248,20 @@ const DESCRIPTORS: Record<PipelineType, PipelineDescriptor> = {
     workerEvent: 'generation/polish31-heygen-video.requested',
     requiredProviders: ['claude', 'gemini', 'heygen', 'replicate'],
   },
+  // Polish-31.0.73: VidLab Wan 4 Preview. Platform-key UGC pipeline —
+  // VIDLAB_API_KEY env var covers the render, no user BYOK required for
+  // video. The parent variations worker still uses user's Claude BYOK
+  // for the PSYWAR script generator (PIVOT 5 will route Claude through
+  // VidLab too, collapsing the pipeline to zero user keys). Gemini BYOK
+  // needed for analyze-concept vision step upstream.
+  polish32_vidlab_wan_4_preview: {
+    pipeline: 'polish32_vidlab_wan_4_preview',
+    label: 'Wan 4 Preview (VidLab UGC)',
+    providerChoice: 'clone_ugc',
+    format: 'polish32_vidlab_wan_4_preview',
+    workerEvent: 'generation/polish32-vidlab-variations.requested',
+    requiredProviders: [],
+  },
   polish29_seedance_variations: {
     pipeline: 'polish29_seedance_variations',
     label: 'Seedance variations (credits)',
@@ -315,4 +331,6 @@ export const ALL_PIPELINES: PipelineType[] = [
   'nano_banana_static_image',
   // Polish-25.3 Commit 18b: OpenAI gpt-image-2 static ad pipeline.
   'static_openai_image',
+  // Polish-31.0.73: VidLab Wan 4 Preview — the user-facing UGC pipeline.
+  'polish32_vidlab_wan_4_preview',
 ];

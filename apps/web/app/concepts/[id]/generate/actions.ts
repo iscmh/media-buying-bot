@@ -139,6 +139,15 @@ export async function createGenerationJobAction(
     rawPolish29ModelId === 'seedance-2-5-ugc'
       ? rawPolish29ModelId
       : null;
+  // Polish-31.0.73: VidLab Wan 4 Preview model-choice tag. Written to
+  // job.metadata.model_choice so the variations worker can thread it
+  // into the per-variant sub-worker (same slot the admin/raw-ugc
+  // surface uses). Only populated for the polish32 pipeline.
+  const rawModelChoice = formData.get('modelChoice');
+  const modelChoice =
+    typeof rawModelChoice === 'string' && rawModelChoice.trim().length > 0
+      ? rawModelChoice.trim()
+      : null;
 
   if (!conceptId) return { ok: false, errorMessage: 'Missing concept id.' };
   if (!VALID_INTENSITY.has(intensity)) {
@@ -298,7 +307,8 @@ export async function createGenerationJobAction(
       modelId != null ||
       providerId != null ||
       staticOpenaiQuality != null ||
-      polish29ModelId != null
+      polish29ModelId != null ||
+      modelChoice != null
         ? {
             metadata: {
               ...(sourceDurationSeconds != null
@@ -311,14 +321,12 @@ export async function createGenerationJobAction(
               ...(staticOpenaiQuality != null
                 ? { static_openai_quality: staticOpenaiQuality }
                 : {}),
-              // Polish-29.0.10 Commit 120: seedance credit tier for
-              // the variations pipeline. NOT stored under `model_id`
-              // because analyze-concept's dispatch would route jobs
-              // with metadata.model_id through video-variant. Kept in
-              // its own key so the worker reads it via a bespoke
-              // lookup and pickedPipeline routing stays the source of
-              // truth for the dispatch.
               ...(polish29ModelId != null ? { polish29_model_id: polish29ModelId } : {}),
+              // Polish-31.0.73: VidLab Wan 4 Preview model choice tag.
+              // Read by generate-polish32-vidlab-variations.ts (via
+              // job.metadata.model_choice) when fanning out per-variant
+              // events. Mirrors admin/raw-ugc's metadata shape.
+              ...(modelChoice != null ? { model_choice: modelChoice } : {}),
             },
           }
         : {}),

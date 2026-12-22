@@ -1,13 +1,7 @@
 import Link from 'next/link';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { getDb, getTelegramPreferences, schema } from '@mbb/db';
-import {
-  CONNECTABLE_AI_PROVIDERS,
-  TOOL_PROVIDERS_ORDER,
-  TOOL_PROVIDER_META,
-  type AIProviderName,
-  type ToolProviderName,
-} from '@mbb/shared';
+import { TOOL_PROVIDER_META, type ToolProviderName } from '@mbb/shared';
 import { AppShell } from '@/components/shell/app-shell';
 import { BetaBanner } from '@/components/shell/beta-banner';
 import { PageHeader } from '@/components/shell/page-header';
@@ -109,47 +103,14 @@ function TabLink({ current, target, label }: { current: Tab; target: Tab; label:
 
 async function ProvidersTab({ userId }: { userId: string }) {
   const db = getDb();
-  const [toolRows, aiRows] = await Promise.all([
-    db.query.toolConnections.findMany({
-      where: and(
-        eq(schema.toolConnections.userId, userId),
-        isNull(schema.toolConnections.deletedAt),
-      ),
-      columns: { provider: true, apiKeyVerifiedAt: true, status: true },
-    }),
-    db.query.aiProviderConnections.findMany({
-      where: and(
-        eq(schema.aiProviderConnections.userId, userId),
-        eq(schema.aiProviderConnections.status, 'active'),
-        isNull(schema.aiProviderConnections.deletedAt),
-        inArray(schema.aiProviderConnections.provider, CONNECTABLE_AI_PROVIDERS),
-      ),
-      columns: { provider: true, apiKeyVerifiedAt: true, lastVerifiedAt: true, tier: true },
-    }),
-  ]);
+  const toolRows = await db.query.toolConnections.findMany({
+    where: and(eq(schema.toolConnections.userId, userId), isNull(schema.toolConnections.deletedAt)),
+    columns: { provider: true, apiKeyVerifiedAt: true, status: true },
+  });
   const toolByProvider = new Map<ToolProviderName, (typeof toolRows)[number]>();
   for (const r of toolRows) toolByProvider.set(r.provider as ToolProviderName, r);
-  const aiByProvider = new Map(aiRows.map((r) => [r.provider as AIProviderName, r]));
 
   const REQUIRED_TOOLS: ToolProviderName[] = ['claude', 'gemini'];
-  // Polish-31.0.72 full-refactor: the legacy BYOK providers are gone
-  // from AIProviderName entirely. Keep the set wiring in place as a
-  // no-op so the filter below is idempotent across future provider
-  // adds/removes without having to re-restructure the loop.
-  const HIDDEN_LEGACY_AI_PROVIDERS = new Set<AIProviderName>();
-  const HIDDEN_LEGACY_TOOL_PROVIDERS = new Set<ToolProviderName>(['kie_ai']);
-  const OPTIONAL_TOOLS = TOOL_PROVIDERS_ORDER.filter(
-    (p) => !REQUIRED_TOOLS.includes(p) && !HIDDEN_LEGACY_TOOL_PROVIDERS.has(p),
-  );
-  const OPTIONAL_AI_PROVIDERS = CONNECTABLE_AI_PROVIDERS.filter(
-    (p) => !HIDDEN_LEGACY_AI_PROVIDERS.has(p),
-  );
-
-  // Count how many optional providers the user has already connected —
-  // if any, expand the disclosure by default so they can see + manage them.
-  const connectedOptionalCount =
-    OPTIONAL_TOOLS.filter((p) => toolByProvider.get(p)?.status === 'active').length +
-    OPTIONAL_AI_PROVIDERS.filter((p) => aiByProvider.get(p)).length;
 
   return (
     <div className="space-y-8">
@@ -157,12 +118,7 @@ async function ProvidersTab({ userId }: { userId: string }) {
         <h2 className="text-fg-muted mb-3 text-xs font-medium uppercase tracking-wider">
           Required
         </h2>
-        <p className="text-fg-subtle mb-3 text-xs">
-          {/* Polish-27.0.0 Commit 63: Instant UGC line removed; the
-              managed backend is being rebuilt in Polish-28. */}
-          Claude + Gemini power ad-spec generation, source-video analysis, and Static ad copy
-          rewrites.
-        </p>
+        <p className="text-fg-subtle mb-3 text-xs">Used internally for generation.</p>
         <div className="space-y-4">
           {REQUIRED_TOOLS.map((provider) => {
             const meta = TOOL_PROVIDER_META[provider];
@@ -182,50 +138,6 @@ async function ProvidersTab({ userId }: { userId: string }) {
             );
           })}
         </div>
-      </section>
-
-      <section>
-        <details open={connectedOptionalCount > 0} className="group">
-          <summary className="text-fg-muted hover:text-fg flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-medium uppercase tracking-wider group-open:mb-4">
-            <span>
-              Alternate pipelines{' '}
-              <span className="text-fg-subtle normal-case tracking-normal">
-                (optional, only if you want to run a specific model)
-              </span>
-            </span>
-            <span
-              aria-hidden
-              className="text-fg-subtle text-[10px] transition-transform group-open:rotate-90"
-            >
-              ▶
-            </span>
-          </summary>
-          <p className="text-fg-muted mb-4 text-xs">
-            {/* Polish-28.0.0 Commit 64: ElevenLabs + HeyGen unhidden —
-                required BYOK for Instant UGC (Cloned). */}
-            Optional provider keys for the pipelines available today. Connect ElevenLabs + HeyGen to
-            unlock Instant UGC (Cloned); OpenAI powers Static ad.
-          </p>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            {OPTIONAL_TOOLS.map((provider) => {
-              const meta = TOOL_PROVIDER_META[provider];
-              const conn = toolByProvider.get(provider);
-              return (
-                <ToolCard
-                  key={provider}
-                  provider={provider}
-                  label={meta.label}
-                  role={meta.role}
-                  description={meta.description}
-                  apiDocsUrl={meta.apiDocsUrl}
-                  keyHint={meta.keyHint}
-                  connected={conn?.status === 'active'}
-                  verifiedDisplay={conn ? formatDateTime(conn.apiKeyVerifiedAt) : null}
-                />
-              );
-            })}
-          </div>
-        </details>
       </section>
     </div>
   );

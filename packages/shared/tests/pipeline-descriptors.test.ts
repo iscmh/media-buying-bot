@@ -97,8 +97,14 @@ describe('Polish-20 Commit 4 → Polish-29 Commit 119: ALL_PIPELINES coverage', 
     // Polish-30.0.0 Commit 172 added polish31_heygen_video
     // (HeyGen Video 1.0 convergence — ONE API call per clip).
     // Polish-31.0.72 full-refactor: ALL_PIPELINES narrowed to only the
-    // two pipelines with a surviving registered worker.
-    const expected: PipelineType[] = ['nano_banana_static_image', 'static_openai_image'];
+    // pipelines with a surviving registered worker.
+    // Polish-31.0.73 added polish32_vidlab_wan_4_preview (user-facing
+    // UGC pipeline — platform VIDLAB_API_KEY, no user BYOK for video).
+    const expected: PipelineType[] = [
+      'nano_banana_static_image',
+      'static_openai_image',
+      'polish32_vidlab_wan_4_preview',
+    ];
     expect(new Set(ALL_PIPELINES)).toEqual(new Set(expected));
   });
 });
