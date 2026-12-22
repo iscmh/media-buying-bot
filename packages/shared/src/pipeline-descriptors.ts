@@ -260,7 +260,20 @@ const DESCRIPTORS: Record<PipelineType, PipelineDescriptor> = {
     providerChoice: 'clone_ugc',
     format: 'polish32_vidlab_wan_4_preview',
     workerEvent: 'generation/polish32-vidlab-variations.requested',
-    requiredProviders: [],
+    // Polish-31.0.75: the previous [] here was a lie — the dispatch
+    // chain REQUIRES two user BYOKs even though the render itself is
+    // platform-key. analyze-concept runs Gemini Vision against the
+    // source video (POLISH23_VISION_SYSTEM_PROMPT branch includes
+    // polish32); generate-polish32-vidlab-variations' preflight-byok
+    // throws NonRetriableError without Claude. Without these declared
+    // the generate form bypassed its key gate and users without the
+    // keys submitted → analyze-concept marked the row 'processing'
+    // → later step threw NonRetriableError → logInngestFailure flipped
+    // to 'failed' AFTER the retry window → appeared "stuck on
+    // Processing with VidLab never called" during the window. PIVOT 5
+    // will route Claude through VidLab chat completions, dropping
+    // claude from this list; Gemini stays until vision moves too.
+    requiredProviders: ['claude', 'gemini'],
   },
   polish29_seedance_variations: {
     pipeline: 'polish29_seedance_variations',

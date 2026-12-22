@@ -368,17 +368,44 @@ export async function createGenerationJobAction(
 
   // Hand off to Inngest. analyze-concept gates ugc; static skips straight
   // to generation. Both jobs use mock data when mode='mock'.
-  await sendGenerationJobEvent({
-    contentType,
-    jobId,
-    userId: user.id,
-    mode,
-    // Polish-25.3 Commit 18b: static pipelines dispatch directly
-    // via the descriptor's workerEvent (see resolveEventName in
-    // apps/web/lib/inngest/send.ts). UGC always fans through
-    // analyze-concept regardless.
-    pickedPipeline: pipelineDesc?.pipeline ?? null,
-  });
+  //
+  // Polish-31.0.75: wrap the dispatch so a thrown inngest.send (missing
+  // INNGEST_EVENT_KEY, 5xx from the Inngest ingress, HTTPS-proxy
+  // refusal) doesn't leave an orphan row stuck at status='queued'
+  // with no worker ever picking it up. On failure we flip the row to
+  // 'failed' with the error so /runs/[id] renders an actionable
+  // message instead of the generic "Processing / in progress" card.
+  try {
+    await sendGenerationJobEvent({
+      contentType,
+      jobId,
+      userId: user.id,
+      mode,
+      // Polish-25.3 Commit 18b: static pipelines dispatch directly
+      // via the descriptor's workerEvent (see resolveEventName in
+      // apps/web/lib/inngest/send.ts). UGC always fans through
+      // analyze-concept regardless.
+      pickedPipeline: pipelineDesc?.pipeline ?? null,
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(
+      `[createGenerationJobAction] sendGenerationJobEvent failed for jobId=${jobId} ` +
+        `pipeline=${pipelineDesc?.pipeline ?? 'null'}: ${message}`,
+    );
+    await db
+      .update(schema.generationJobs)
+      .set({
+        status: 'failed',
+        errorMessage: `Could not dispatch Inngest event: ${message.slice(0, 500)}`,
+        completedAt: new Date(),
+      })
+      .where(eq(schema.generationJobs.id, jobId));
+    return {
+      ok: false,
+      errorMessage: `Could not dispatch generation job: ${message.slice(0, 200)}`,
+    };
+  }
 
   revalidatePath(`/concepts/${conceptId}`);
   return { ok: true, jobId };

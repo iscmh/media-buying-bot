@@ -118,19 +118,34 @@ export function SimplifiedGenerationForm({
   const remaining = Math.max(0, capUsd - spentTodayUsd);
   const overCap = estimate != null && estimate.estimateUsd > remaining;
 
-  // Static path still gates on Claude + OpenAI BYOK. Wan 4 has no gate —
-  // VIDLAB_API_KEY is platform-side.
+  // Static path gates on Claude + OpenAI BYOK.
   const staticOpenaiMissingKeys: string[] = [];
   if (!connectedProviders.claude.connected) staticOpenaiMissingKeys.push('Claude');
   if (!connectedProviders.openai.connected) staticOpenaiMissingKeys.push('OpenAI');
   const hasStaticOpenaiKeys = staticOpenaiMissingKeys.length === 0;
 
+  // Polish-31.0.75: Wan 4's VIDLAB_API_KEY is platform-side, but the
+  // dispatch chain still runs user-BYOK Gemini Vision in
+  // analyze-concept and user-BYOK Claude in the variations worker's
+  // PSYWAR script generator. Without either key the job would mark
+  // 'processing', then quietly fail inside the worker — VidLab never
+  // called. Gate the button here so operators get a clear "connect
+  // X" prompt BEFORE submit instead of a stuck-at-Processing run.
+  const polish32MissingKeys: string[] = [];
+  if (!connectedProviders.claude.connected) polish32MissingKeys.push('Claude');
+  if (!connectedProviders.gemini.connected) polish32MissingKeys.push('Gemini');
+  const hasPolish32Keys = polish32MissingKeys.length === 0;
+
   const hasProviderKey = polish32VidlabWan4Selected
-    ? true
+    ? hasPolish32Keys
     : staticOpenaiSelected
       ? hasStaticOpenaiKeys
       : true;
-  const missingKeys = staticOpenaiSelected ? staticOpenaiMissingKeys : [];
+  const missingKeys = polish32VidlabWan4Selected
+    ? polish32MissingKeys
+    : staticOpenaiSelected
+      ? staticOpenaiMissingKeys
+      : [];
 
   function performSubmit() {
     if (overCap || !canSubmit) return;
@@ -291,7 +306,7 @@ export function SimplifiedGenerationForm({
           size="lg"
           disabled={isPending || overCap || !canSubmit || !hasProviderKey}
           title={
-            !hasProviderKey && staticOpenaiSelected
+            !hasProviderKey && missingKeys.length > 0
               ? `Connect ${missingKeys.join(' + ')} key${missingKeys.length > 1 ? 's' : ''} to generate.`
               : undefined
           }

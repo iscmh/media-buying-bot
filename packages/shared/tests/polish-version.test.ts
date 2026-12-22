@@ -22,12 +22,12 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // covered by the existing 28.\d+.\d+ arm above.
   });
 
-  it('is currently 31.0.73 (Polish-31.0.73 — wire Wan 4 into the user-facing /concepts/[id]/generate form. Rebuilds the simplified generate form around ONE UGC option (VidLab Wan 4 Preview, platform-key VIDLAB_API_KEY, no user BYOK gate) + keeps the Static ad path unchanged. Registers polish32_vidlab_wan_4_preview pipeline descriptor so dispatch + coverage tests stay green. /concepts/new form stripped to Name + optional Prompt hint — niche/sourcePlatform/offerUrl/originalCpaUsd/originalRoas/notes deleted. /settings/connections Providers tab: alternate-pipelines collapsible removed; provider descriptions genericized.)', () => {
+  it('is currently 31.0.75 (Polish-31.0.75 — fix Wan 4 dispatch chain. The polish32 descriptor declared requiredProviders: [] even though the chain actually needs user-BYOK Claude (variations worker PSYWAR script generator) + user-BYOK Gemini (analyze-concept vision). The simplified generate form bypassed its key gate on Wan 4, so operators without those keys submitted → analyze-concept marked row processing → downstream step threw NonRetriableError → logInngestFailure flipped to failed only after the retry window, during which the UI showed the job stuck at Processing with VidLab never called. Descriptor now declares its real required providers; form gates on Claude + Gemini before submit; createGenerationJobAction wraps sendGenerationJobEvent so an inngest.send throw flips the row to failed instead of leaving it queued.)', () => {
     // The value MUST match packages/shared/src/polish-version.ts.
     // Bumping the constant without updating this pin fails CI —
     // that's the point: a version bump is a deliberate act, not
     // a silent edit.
-    expect(POLISH_VERSION).toBe('31.0.74');
+    expect(POLISH_VERSION).toBe('31.0.75');
   });
 
   it('POLISH_RELEASE_NAME is a non-empty human-readable slug', () => {
