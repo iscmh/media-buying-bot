@@ -105,7 +105,7 @@ const FIELDS: FieldConfig[] = [
   {
     name: 'aiGenerationDailyCapUsd',
     label: 'Maximum daily AI spend',
-    help: 'Per-day cap on Gemini + Claude + HeyGen API costs. USD.',
+    help: 'Daily cap on generation spend. USD.',
     tooltip:
       'Independent of Meta spend. Generation jobs that would push you over this in a calendar day are blocked server-side. Burns are usually pennies; this stops a runaway loop, not your normal usage.',
     type: 'currency',

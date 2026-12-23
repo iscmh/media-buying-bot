@@ -44,10 +44,7 @@ export default async function ConceptsPage() {
 
   return (
     <AppShell crumbs={[{ label: 'Concepts' }]}>
-      <PageHeader
-        title="Concepts"
-        subtitle="Upload a winner or open an existing concept to generate variants."
-      />
+      <PageHeader title="Concepts" subtitle="Upload a source. Generate variants." />
 
       <div className="grid gap-4 lg:grid-cols-[320px_minmax(0,1fr)]">
         <aside className="bg-bg-surface flex flex-col rounded-sm border">

@@ -151,6 +151,29 @@ export async function createGenerationJobAction(
     typeof rawModelChoice === 'string' && rawModelChoice.trim().length > 0
       ? rawModelChoice.trim()
       : null;
+  // Polish-31.0.82 FIX 1: variation controls (lock/vary per persona
+  // axis). Shipped as JSON on the form; parsed defensively here and
+  // persisted to generation_jobs.metadata.variation_controls. Worker
+  // builds a LOCK CONSTRAINTS section into the Claude prompt from it.
+  const rawVariationControls = formData.get('variationControls');
+  let variationControls: Record<string, unknown> | null = null;
+  if (typeof rawVariationControls === 'string' && rawVariationControls.trim().length > 0) {
+    try {
+      const parsed = JSON.parse(rawVariationControls);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        variationControls = parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Malformed JSON → silently drop; worker falls back to defaults.
+    }
+  }
+  // Polish-31.0.82 FIX 3: optional operator directive (moved from the
+  // concept upload step; now per-generation rather than per-concept).
+  const rawPromptHint = formData.get('promptHint');
+  const promptHint =
+    typeof rawPromptHint === 'string' && rawPromptHint.trim().length > 0
+      ? rawPromptHint.trim().slice(0, 2000)
+      : null;
 
   if (!conceptId) return { ok: false, errorMessage: 'Missing concept id.' };
   if (!VALID_INTENSITY.has(intensity)) {
@@ -311,7 +334,9 @@ export async function createGenerationJobAction(
       providerId != null ||
       staticOpenaiQuality != null ||
       polish29ModelId != null ||
-      modelChoice != null
+      modelChoice != null ||
+      variationControls != null ||
+      promptHint != null
         ? {
             metadata: {
               ...(sourceDurationSeconds != null
@@ -330,6 +355,13 @@ export async function createGenerationJobAction(
               // job.metadata.model_choice) when fanning out per-variant
               // events. Mirrors admin/raw-ugc's metadata shape.
               ...(modelChoice != null ? { model_choice: modelChoice } : {}),
+              // Polish-31.0.82 FIX 1: lock/vary-per-axis controls.
+              // polish32-variations worker reads this and builds a
+              // LOCK CONSTRAINTS section into the Claude prompt.
+              ...(variationControls != null ? { variation_controls: variationControls } : {}),
+              // Polish-31.0.82 FIX 3: per-generation operator directive.
+              // Worker appends this as a USER DIRECTIVE section.
+              ...(promptHint != null ? { prompt_hint: promptHint } : {}),
             },
           }
         : {}),

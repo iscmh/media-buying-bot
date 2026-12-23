@@ -94,9 +94,7 @@ export default async function GenerateRequestPage({ params }: Props) {
       <PageHeader
         title="Generate variations"
         subtitle={
-          (concept.staticHeadline
-            ? `From "${concept.staticHeadline}"`
-            : 'From your uploaded winning ad') + (concept.nicheTag ? ` · ${concept.nicheTag}` : '')
+          concept.staticHeadline ? `From "${concept.staticHeadline}"` : 'From your uploaded source.'
         }
       />
 

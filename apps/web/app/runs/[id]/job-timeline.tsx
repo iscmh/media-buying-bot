@@ -107,9 +107,7 @@ export function JobTimeline({ job, variants }: Props) {
             <p className="text-fg-muted mt-2 font-mono text-[11px]">{job.errorMessage}</p>
           )}
           {isProcessing && (
-            <p className="text-fg-subtle mt-2 text-xs">
-              Generation in progress. This page auto-refreshes every 4 seconds.
-            </p>
+            <p className="text-fg-subtle mt-2 text-xs">Rendering. This page updates on its own.</p>
           )}
         </div>
       </div>

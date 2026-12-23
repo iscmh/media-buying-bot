@@ -44,15 +44,15 @@ export const TOOL_PROVIDER_META: Record<
 > = {
   gemini: {
     label: 'Gemini',
-    role: 'Generation',
-    description: 'Used internally for generation.',
+    role: 'Required',
+    description: 'Required to generate.',
     apiDocsUrl: 'https://ai.google.dev/gemini-api/docs/api-key',
     keyHint: 'Generate at aistudio.google.com → "Get API key". Starts with AI...',
   },
   claude: {
     label: 'Claude',
-    role: 'Generation',
-    description: 'Used internally for generation.',
+    role: 'Required',
+    description: 'Required to generate.',
     apiDocsUrl: 'https://docs.anthropic.com/en/api/getting-started',
     keyHint: 'Generate at console.anthropic.com → API Keys. Starts with sk-ant-...',
   },

@@ -59,10 +59,7 @@ export default async function SettingsConnectionsPage({ searchParams }: Props) {
 
   return (
     <AppShell crumbs={[{ label: 'Settings' }, { label: 'Connections' }]} contentClass="max-w-3xl">
-      <PageHeader
-        title="Connections"
-        subtitle="AI providers and your Meta ad account, all in one place."
-      />
+      <PageHeader title="Connections" subtitle="Provider keys and your Meta ad account." />
 
       <nav
         className="border-border-subtle mb-6 flex gap-1 border-b"
@@ -118,7 +115,7 @@ async function ProvidersTab({ userId }: { userId: string }) {
         <h2 className="text-fg-muted mb-3 text-xs font-medium uppercase tracking-wider">
           Required
         </h2>
-        <p className="text-fg-subtle mb-3 text-xs">Used internally for generation.</p>
+        <p className="text-fg-subtle mb-3 text-xs">Required to generate.</p>
         <div className="space-y-4">
           {REQUIRED_TOOLS.map((provider) => {
             const meta = TOOL_PROVIDER_META[provider];

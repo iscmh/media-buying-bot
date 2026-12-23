@@ -255,8 +255,12 @@ const DESCRIPTORS: Record<PipelineType, PipelineDescriptor> = {
   // VidLab too, collapsing the pipeline to zero user keys). Gemini BYOK
   // needed for analyze-concept vision step upstream.
   polish32_vidlab_wan_4_preview: {
+    // Polish-31.0.82 FIX 5: user-facing "Premium UGC Generation" ↔
+    // internal pipeline id polish32_vidlab_wan_4_preview. Keep the
+    // internal id untouched so metadata, Inngest events and admin
+    // surfaces are undisturbed; only the display label changes.
     pipeline: 'polish32_vidlab_wan_4_preview',
-    label: 'Wan 4 Preview (VidLab UGC)',
+    label: 'Premium UGC Generation',
     providerChoice: 'clone_ugc',
     format: 'polish32_vidlab_wan_4_preview',
     workerEvent: 'generation/polish32-vidlab-variations.requested',

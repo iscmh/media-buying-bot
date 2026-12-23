@@ -181,7 +181,7 @@ export default async function LaunchedAdsPage({ searchParams }: Props) {
   return (
     <AppShell crumbs={[{ label: 'Launched ads' }]}>
       <BetaBanner />
-      <PageHeader title="Launched ads" subtitle="Every ad the bot has pushed to Meta." />
+      <PageHeader title="Launched ads" subtitle="Every ad pushed to Meta." />
 
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <div className="flex items-center gap-2 text-xs">

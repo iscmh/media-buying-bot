@@ -47,6 +47,53 @@ export const SIMPLIFIED_MAX_VARIANTS = 10;
 export const SIMPLIFIED_DEFAULT_VARIANTS = 5;
 
 /**
+ * Polish-31.0.82 FIX 1: variation controls. Lock or vary specific
+ * persona attributes across the N generated variants. Default values
+ * encode the "keep the proven demo + vary surface detail" pattern
+ * operators asked for. Persisted to
+ * generation_jobs.metadata.variation_controls and read by the
+ * polish32-variations worker, which builds a LOCK CONSTRAINTS section
+ * into the Claude prompt.
+ */
+export type VariationAgeMode = 'same' | 'plus_minus_5' | 'plus_minus_10' | 'vary';
+export type VariationToggle = 'keep' | 'vary';
+export type VariationVoiceTone =
+  | 'match_source'
+  | 'confident'
+  | 'nervous_excited'
+  | 'warm_intimate'
+  | 'vary';
+export type VariationHookStyle =
+  | 'match_source'
+  | 'confession'
+  | 'list'
+  | 'shock'
+  | 'question'
+  | 'vary';
+
+export interface VariationControls {
+  age: VariationAgeMode;
+  ethnicity: VariationToggle;
+  gender: VariationToggle;
+  skinTone: VariationToggle;
+  hair: VariationToggle;
+  voiceTone: VariationVoiceTone;
+  setting: VariationToggle;
+  hookStyle: VariationHookStyle;
+}
+
+export const DEFAULT_VARIATION_CONTROLS: VariationControls = {
+  age: 'plus_minus_5',
+  ethnicity: 'keep',
+  gender: 'keep',
+  skinTone: 'keep',
+  hair: 'vary',
+  voiceTone: 'match_source',
+  setting: 'keep',
+  hookStyle: 'match_source',
+};
+
+/**
  * Polish-20.0.1: fallback target duration when the source video hasn't
  * been analyzed / duration wasn't detected. Matches the worker's
  * resolveAutoVideoDuration default so the form's cost preview lines
@@ -55,6 +102,38 @@ export const SIMPLIFIED_DEFAULT_VARIANTS = 5;
  * available and fall back here only as a placeholder.
  */
 export const SIMPLIFIED_DEFAULT_DURATION_SECONDS = 30;
+
+/**
+ * Polish-31.0.82 FIX 4: dynamic VidLab Wan 4 cost per variant from
+ * source duration. Previous hardcoded $2.19 ignored source length —
+ * a 60s source and a 15s source quoted the same price. Real cost:
+ *   render  = max(60, dur) * $0.025
+ *   upscale = max(60, dur) * $0.010
+ *   start-frame image = $0.09 flat
+ * Rounded UP so we never under-promise. When duration is unknown
+ * returns `{ usd, isPreview: true }` so the form can label it as
+ * "preview — final depends on source analysis."
+ */
+export function computePolish32CostPerVariantUsd(sourceDurationSeconds: number | null): {
+  usd: number;
+  isPreview: boolean;
+} {
+  const isPreview =
+    sourceDurationSeconds == null ||
+    !Number.isFinite(sourceDurationSeconds) ||
+    sourceDurationSeconds <= 0;
+  const dur = isPreview
+    ? SIMPLIFIED_DEFAULT_DURATION_SECONDS
+    : Math.min(300, Math.max(1, Math.round(sourceDurationSeconds as number)));
+  const billedSeconds = Math.max(60, dur);
+  const render = billedSeconds * 0.025;
+  const upscale = billedSeconds * 0.01;
+  const startFrame = 0.09;
+  const total = render + upscale + startFrame;
+  // Round up to the nearest cent — don't under-promise.
+  const usd = Math.ceil(total * 100) / 100;
+  return { usd, isPreview };
+}
 
 /**
  * Clamp the variant-count input. Non-numeric / negative / fractional
@@ -154,15 +233,21 @@ export function estimatePolish28CostPerVariantUsd(): { usd: number } {
 }
 
 // Polish-31.0.73: VidLab Wan 4 Preview — user-facing UGC pipeline.
-// Platform-key VIDLAB_API_KEY covers the render; no user BYOK required
-// for video. The parent variations worker still uses the user's Claude
-// key (PIVOT 5 will route Claude through VidLab too).
+// Polish-31.0.82 FIX 5: user-facing copy genericized to "Premium UGC
+// Generation" so the specific model + vendor names stay out of the
+// surfaces operators see. Internal pipeline id + model-choice value
+// unchanged — they still key the Inngest events, metadata and admin
+// pages. Mapping lives here as the single source of truth:
+//   user-facing "Premium UGC Generation" → internal polish32_vidlab_wan_4_preview
 export const POLISH32_VIDLAB_WAN4_PIPELINE_ID = 'polish32_vidlab_wan_4_preview' as const;
-export const POLISH32_VIDLAB_WAN4_DISPLAY_NAME = 'Wan 4 Preview';
+export const POLISH32_VIDLAB_WAN4_DISPLAY_NAME = 'Premium UGC Generation';
 export const POLISH32_VIDLAB_WAN4_DESCRIPTION =
-  'VidLab Creator UGC. Fresh persona + script per variant, rendered end-to-end on VidLab.';
+  'Fresh persona and script per variant, rendered end-to-end.';
 export const POLISH32_VIDLAB_WAN4_MODEL_CHOICE = 'wan-4-preview' as const;
-/** Per-variant retail cost — ~$2.19 per 60s ad on VidLab Wan 4 Preview. */
+/**
+ * Legacy flat-rate estimate — retained as the lower bound for callers
+ * that don't yet thread source duration. Prefer computePolish32CostPerVariantUsd.
+ */
 export function estimatePolish32VidlabWan4CostPerVariantUsd(): { usd: number } {
   return { usd: 2.19 };
 }
@@ -455,6 +540,18 @@ export interface SimplifiedFormState {
   staticOpenaiSelected?: boolean;
   staticOpenaiQuality?: StaticOpenaiQuality;
   /**
+   * Polish-31.0.82 FIX 1: variation controls (lock vs vary per axis).
+   * Only meaningful for pipelines that fan out to N persona-varying
+   * variants (polish32 today). Omit / undefined = use defaults.
+   */
+  variationControls?: VariationControls;
+  /**
+   * Polish-31.0.82 FIX 3: free-form operator directive, moved from the
+   * concept upload step. Scoped per-generation so a concept can be
+   * re-run with different direction without re-uploading.
+   */
+  promptHint?: string;
+  /**
    * Polish-28.3.12 Commit 97: visual-variation intensity for the
    * static-ad edit. Persisted onto the job row's `intensity` column
    * (previously hardcoded to 'medium'). Consumed by
@@ -545,6 +642,18 @@ export function buildSubmissionFormData(input: {
     input.detectedSourceSeconds > 0
   ) {
     fd.set('sourceDurationSeconds', String(Math.round(input.detectedSourceSeconds)));
+  }
+  // Polish-31.0.82 FIX 1: variation controls per-axis. Serialized as a
+  // single JSON blob so the server action can round-trip the shape
+  // into generation_jobs.metadata.variation_controls without a schema
+  // migration — the worker reads the same JSON back.
+  if (input.state.variationControls) {
+    fd.set('variationControls', JSON.stringify(input.state.variationControls));
+  }
+  // Polish-31.0.82 FIX 3: optional operator directive — moved from
+  // concept upload to this form (it's per-generation, not per-concept).
+  if (input.state.promptHint && input.state.promptHint.trim().length > 0) {
+    fd.set('promptHint', input.state.promptHint.trim());
   }
   // Polish-23 Commit 3.5: when the operator selects the Polish-23
   // card, we set `pipeline` instead of `modelId`. The action's

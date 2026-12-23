@@ -62,8 +62,7 @@ export function MetaTokenPasteForm({
       <header className="mb-6">
         <h1 className="text-3xl font-bold">Connect Meta</h1>
         <p className="text-muted-foreground mt-1 text-sm">
-          You provide your own Meta access token. We verify it, encrypt it, and store the
-          ciphertext. We never see your Facebook password.
+          Verified, encrypted, stored as ciphertext. Your password never leaves Meta.
         </p>
       </header>
 

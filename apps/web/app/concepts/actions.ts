@@ -70,8 +70,6 @@ export async function createConceptAction(formData: FormData): Promise<CreateCon
     staticPrimaryText: stringField(formData, 'staticPrimaryText'),
     staticDescription: stringField(formData, 'staticDescription'),
     ugcOriginalScript: stringField(formData, 'ugcOriginalScript'),
-    // Polish-31.0.73: optional operator direction for variations worker.
-    promptHint: stringField(formData, 'promptHint'),
   };
 
   const schemaForType = contentType === 'static' ? StaticConceptInputSchema : UgcConceptInputSchema;
@@ -146,9 +144,6 @@ export async function createConceptAction(formData: FormData): Promise<CreateCon
     staticPrimaryText: data.contentType === 'static' ? data.staticPrimaryText : null,
     staticDescription: data.contentType === 'static' ? (data.staticDescription ?? null) : null,
     ugcOriginalScript: data.contentType === 'ugc' ? (data.ugcOriginalScript ?? null) : null,
-    // Polish-31.0.73: prompt_hint lives on the jsonb metadata column so
-    // the variations worker picks it up via concept.metadata.prompt_hint.
-    ...(data.promptHint ? { metadata: { prompt_hint: data.promptHint } } : {}),
     status: 'approved', // operator uploaded it; we trust it for generation
   });
 
@@ -312,8 +307,6 @@ export interface ConfirmConceptUploadInput {
   staticDescription?: string;
   // UGC-only metadata
   ugcOriginalScript?: string;
-  // Polish-31.0.73: optional free-form direction for the variations worker.
-  promptHint?: string;
 }
 
 export interface ConfirmConceptUploadResult {
@@ -349,7 +342,6 @@ export async function confirmConceptUpload(
     staticPrimaryText: input.staticPrimaryText,
     staticDescription: input.staticDescription,
     ugcOriginalScript: input.ugcOriginalScript,
-    promptHint: input.promptHint,
   };
   const schemaForType =
     input.contentType === 'static' ? StaticConceptInputSchema : UgcConceptInputSchema;
@@ -402,8 +394,6 @@ export async function confirmConceptUpload(
       staticPrimaryText: data.contentType === 'static' ? data.staticPrimaryText : null,
       staticDescription: data.contentType === 'static' ? (data.staticDescription ?? null) : null,
       ugcOriginalScript: data.contentType === 'ugc' ? (data.ugcOriginalScript ?? null) : null,
-      // Polish-31.0.73: prompt_hint on the jsonb metadata column.
-      ...(data.promptHint ? { metadata: { prompt_hint: data.promptHint } } : {}),
       status: 'approved',
     });
   } catch (err) {

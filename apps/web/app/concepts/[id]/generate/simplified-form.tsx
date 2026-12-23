@@ -27,10 +27,16 @@ import {
   buildSubmissionFormData,
   canSubmitState,
   clampVariantCount,
-  estimatePolish32VidlabWan4CostPerVariantUsd,
+  computePolish32CostPerVariantUsd,
   estimateStaticOpenaiCostPerVariantUsd,
+  DEFAULT_VARIATION_CONTROLS,
   type SimplifiedFormState,
   type StaticOpenaiQuality,
+  type VariationControls,
+  type VariationAgeMode,
+  type VariationToggle,
+  type VariationVoiceTone,
+  type VariationHookStyle,
 } from './simplified-form-helpers';
 
 /**
@@ -89,6 +95,10 @@ export function SimplifiedGenerationForm({
   const [variantCountRaw, setVariantCountRaw] = React.useState<string>(
     String(SIMPLIFIED_DEFAULT_VARIANTS),
   );
+  const [variationControls, setVariationControls] = React.useState<VariationControls>(
+    DEFAULT_VARIATION_CONTROLS,
+  );
+  const [promptHint, setPromptHint] = React.useState<string>('');
 
   const [error, setError] = React.useState<string | null>(null);
   const [liveAck, setLiveAck] = React.useState(initialLiveAck);
@@ -103,15 +113,23 @@ export function SimplifiedGenerationForm({
     staticOpenaiSelected,
     staticOpenaiQuality,
     staticOpenaiIntensity,
+    variationControls: polish32VidlabWan4Selected ? variationControls : undefined,
+    promptHint: promptHint.trim().length > 0 ? promptHint : undefined,
   };
   const canSubmit = canSubmitState(state);
 
+  // Polish-31.0.82 FIX 4: cost preview reads the real source duration
+  // from the concept's analysis metadata when available and scales
+  // the per-variant quote accordingly. Falls back to a 30s preview
+  // when the source hasn't been analyzed yet.
+  const polish32Cost = computePolish32CostPerVariantUsd(detectedSourceSeconds);
   const estimate = polish32VidlabWan4Selected
-    ? { estimateUsd: variantCount * estimatePolish32VidlabWan4CostPerVariantUsd().usd }
+    ? { estimateUsd: variantCount * polish32Cost.usd, isPreview: polish32Cost.isPreview }
     : staticOpenaiSelected
       ? {
           estimateUsd:
             variantCount * estimateStaticOpenaiCostPerVariantUsd(staticOpenaiQuality).usd,
+          isPreview: false,
         }
       : null;
 
@@ -207,6 +225,8 @@ export function SimplifiedGenerationForm({
         <Polish32VidlabWan4PickerCard
           picked={polish32VidlabWan4Selected}
           disabled={isPending}
+          costPerVariantUsd={polish32Cost.usd}
+          costIsPreview={polish32Cost.isPreview}
           onPick={() => setPolish32VidlabWan4Selected(true)}
         />
       )}
@@ -221,6 +241,34 @@ export function SimplifiedGenerationForm({
           onQualityChange={setStaticOpenaiQuality}
           onIntensityChange={setStaticOpenaiIntensity}
         />
+      )}
+
+      {polish32VidlabWan4Selected && conceptType === 'ugc' && (
+        <VariationControlsPanel
+          value={variationControls}
+          onChange={setVariationControls}
+          disabled={isPending}
+        />
+      )}
+
+      {polish32VidlabWan4Selected && conceptType === 'ugc' && (
+        <div>
+          <label htmlFor="prompt-hint" className="text-fg block text-sm font-medium">
+            Direction for this batch
+            <span className="text-fg-subtle ml-1 font-normal">(optional)</span>
+          </label>
+          <textarea
+            id="prompt-hint"
+            name="promptHint"
+            rows={2}
+            maxLength={2000}
+            value={promptHint}
+            onChange={(e) => setPromptHint(e.target.value)}
+            disabled={isPending}
+            placeholder="e.g. target older audience · keep same actress ethnicity · lean into skeptical hook"
+            className="border-input bg-bg-elevated text-fg placeholder:text-fg-subtle focus:ring-ring mt-1 min-h-[60px] w-full rounded-md border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-offset-1"
+          />
+        </div>
       )}
 
       <div>
@@ -271,9 +319,13 @@ export function SimplifiedGenerationForm({
         </div>
         {estimate != null && polish32VidlabWan4Selected && (
           <p className="text-fg-subtle mt-1 text-xs">
-            {variantCount} variation{variantCount === 1 ? '' : 's'} · ~$
-            {estimatePolish32VidlabWan4CostPerVariantUsd().usd.toFixed(2)} per variant (Wan 4
-            Preview)
+            {variantCount} variation{variantCount === 1 ? '' : 's'} · ${polish32Cost.usd.toFixed(2)}{' '}
+            per variant
+            {polish32Cost.isPreview
+              ? ' (preview — final cost depends on source duration)'
+              : detectedSourceSeconds != null
+                ? ` (${detectedSourceSeconds}s source)`
+                : ''}
           </p>
         )}
         {estimate != null && staticOpenaiSelected && (
@@ -348,12 +400,16 @@ export function SimplifiedGenerationForm({
 interface Polish32VidlabWan4PickerCardProps {
   picked: boolean;
   disabled: boolean;
+  costPerVariantUsd: number;
+  costIsPreview: boolean;
   onPick: () => void;
 }
 
 function Polish32VidlabWan4PickerCard({
   picked,
   disabled,
+  costPerVariantUsd,
+  costIsPreview,
   onPick,
 }: Polish32VidlabWan4PickerCardProps) {
   return (
@@ -381,10 +437,183 @@ function Polish32VidlabWan4PickerCard({
         {POLISH32_VIDLAB_WAN4_DESCRIPTION}
       </div>
       <div className="text-fg-subtle mt-1 text-[11px]">
-        Output: N × 9:16 vertical (~$
-        {estimatePolish32VidlabWan4CostPerVariantUsd().usd.toFixed(2)} per variant)
+        9:16 vertical · ${costPerVariantUsd.toFixed(2)} per variant
+        {costIsPreview ? ' (preview)' : ''}
       </div>
     </button>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Polish-31.0.82 FIX 1: variation controls
+// ---------------------------------------------------------------------------
+
+interface VariationControlsPanelProps {
+  value: VariationControls;
+  onChange: (next: VariationControls) => void;
+  disabled: boolean;
+}
+
+function VariationControlsPanel({ value, onChange, disabled }: VariationControlsPanelProps) {
+  const set = <K extends keyof VariationControls>(k: K, v: VariationControls[K]) =>
+    onChange({ ...value, [k]: v });
+
+  return (
+    <details className="border-border bg-bg-surface group rounded-md border">
+      <summary className="hover:bg-bg-elevated flex cursor-pointer items-center justify-between rounded-md px-4 py-3 text-sm font-medium transition-colors">
+        <span className="text-fg">Fine-tune your variations</span>
+        <span className="text-fg-subtle text-xs group-open:hidden">
+          Lock or vary persona attributes
+        </span>
+        <span className="text-fg-subtle hidden text-xs group-open:block">Collapse</span>
+      </summary>
+      <div className="border-border-subtle grid gap-3 border-t p-4 sm:grid-cols-2">
+        <SelectRow<VariationAgeMode>
+          label="Age"
+          value={value.age}
+          onChange={(v) => set('age', v)}
+          disabled={disabled}
+          options={[
+            { value: 'same', label: 'Same age' },
+            { value: 'plus_minus_5', label: '±5 years' },
+            { value: 'plus_minus_10', label: '±10 years' },
+            { value: 'vary', label: 'Fully vary' },
+          ]}
+        />
+        <ToggleRow
+          label="Ethnicity"
+          value={value.ethnicity}
+          onChange={(v) => set('ethnicity', v)}
+          disabled={disabled}
+        />
+        <ToggleRow
+          label="Gender"
+          value={value.gender}
+          onChange={(v) => set('gender', v)}
+          disabled={disabled}
+        />
+        <ToggleRow
+          label="Skin tone"
+          value={value.skinTone}
+          onChange={(v) => set('skinTone', v)}
+          disabled={disabled}
+        />
+        <ToggleRow
+          label="Hair"
+          value={value.hair}
+          onChange={(v) => set('hair', v)}
+          disabled={disabled}
+        />
+        <SelectRow<VariationVoiceTone>
+          label="Voice tone"
+          value={value.voiceTone}
+          onChange={(v) => set('voiceTone', v)}
+          disabled={disabled}
+          options={[
+            { value: 'match_source', label: 'Match source' },
+            { value: 'confident', label: 'Confident' },
+            { value: 'nervous_excited', label: 'Nervous / excited' },
+            { value: 'warm_intimate', label: 'Warm / intimate' },
+            { value: 'vary', label: 'Vary across variants' },
+          ]}
+        />
+        <ToggleRow
+          label="Setting"
+          value={value.setting}
+          onChange={(v) => set('setting', v)}
+          disabled={disabled}
+        />
+        <SelectRow<VariationHookStyle>
+          label="Hook style"
+          value={value.hookStyle}
+          onChange={(v) => set('hookStyle', v)}
+          disabled={disabled}
+          options={[
+            { value: 'match_source', label: 'Match source' },
+            { value: 'confession', label: 'Confession' },
+            { value: 'list', label: 'List' },
+            { value: 'shock', label: 'Shock' },
+            { value: 'question', label: 'Question' },
+            { value: 'vary', label: 'Vary across variants' },
+          ]}
+        />
+      </div>
+    </details>
+  );
+}
+
+function ToggleRow({
+  label,
+  value,
+  onChange,
+  disabled,
+}: {
+  label: string;
+  value: VariationToggle;
+  onChange: (v: VariationToggle) => void;
+  disabled: boolean;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="text-fg-subtle text-[11px] font-semibold uppercase tracking-wider">
+        {label}
+      </span>
+      <div className="flex gap-1" role="radiogroup" aria-label={label}>
+        {(['keep', 'vary'] as VariationToggle[]).map((o) => (
+          <button
+            key={o}
+            type="button"
+            role="radio"
+            aria-checked={value === o}
+            disabled={disabled}
+            onClick={() => onChange(o)}
+            className={cn(
+              'flex-1 rounded-md border px-3 py-1.5 text-xs transition-colors',
+              value === o
+                ? 'border-fg bg-fg/10 text-fg font-medium'
+                : 'border-border text-fg-muted hover:border-fg/50 hover:text-fg',
+              disabled && 'cursor-not-allowed opacity-60',
+            )}
+          >
+            {o === 'keep' ? 'Keep same' : 'Vary'}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function SelectRow<T extends string>({
+  label,
+  value,
+  onChange,
+  disabled,
+  options,
+}: {
+  label: string;
+  value: T;
+  onChange: (v: T) => void;
+  disabled: boolean;
+  options: Array<{ value: T; label: string }>;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <label className="text-fg-subtle text-[11px] font-semibold uppercase tracking-wider">
+        {label}
+      </label>
+      <select
+        value={value}
+        onChange={(e) => onChange(e.target.value as T)}
+        disabled={disabled}
+        className="border-input bg-bg-elevated text-fg focus:ring-ring h-9 w-full rounded-md border px-2 text-xs focus:outline-none focus:ring-2 focus:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-60"
+      >
+        {options.map((o) => (
+          <option key={o.value} value={o.value}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+    </div>
   );
 }
 

@@ -17,6 +17,7 @@ import { requireOnboardingComplete } from '@/lib/onboarding-gate';
 import { loadPresetsForUser } from '@/app/settings/presets/actions';
 import { JobReviewClient } from './job-review-client';
 import { JobTimeline } from './job-timeline';
+import { ProcessingCard } from './processing-card';
 
 export const metadata = { title: 'Variant review' };
 export const dynamic = 'force-dynamic';
@@ -338,12 +339,21 @@ export default async function JobReviewPage({ params }: Props) {
                 </span>
               </div>
             )}
-            {job.estimatedCostUsd != null && (
+            {/* Polish-31.0.82 FIX 4: prefer actual cost post-completion.
+                Falls back to the pre-flight estimate for in-flight /
+                legacy jobs. Rounded to cents — matches the form's
+                $X.XX display so operators can line up the two. */}
+            {job.actualCostUsd != null ? (
+              <div>
+                <span className="text-fg-subtle uppercase tracking-wider">Cost </span>
+                <span className="font-mono">${Number(job.actualCostUsd).toFixed(2)}</span>
+              </div>
+            ) : job.estimatedCostUsd != null ? (
               <div>
                 <span className="text-fg-subtle uppercase tracking-wider">Est cost </span>
-                <span className="font-mono">${job.estimatedCostUsd}</span>
+                <span className="font-mono">${Number(job.estimatedCostUsd).toFixed(2)}</span>
               </div>
-            )}
+            ) : null}
             <div>
               <span className="text-fg-subtle uppercase tracking-wider">Queued </span>
               <span className="font-mono">{formatDateTime(job.requestedAt)}</span>
@@ -493,14 +503,17 @@ export default async function JobReviewPage({ params }: Props) {
                     : overallStatus === 'all_failed'
                       ? 'border-[color:var(--accent-negative)] text-[color:var(--accent-negative)] bg-[color:var(--accent-negative)]/10'
                       : 'border-fg-subtle text-fg-subtle bg-bg-elevated';
+              // Polish-31.0.82 FIX 5: drop the env-var reference from
+              // the "disabled" label — operators shouldn't see the
+              // pipeline's internal flag names.
               const label =
                 overallStatus === 'all_succeeded'
-                  ? `✓ 1080p upscale complete (${succeededClips}/${totalClips} clips)`
+                  ? `✓ 1080p quality (${succeededClips}/${totalClips} clips)`
                   : overallStatus === 'partial_fallback'
-                    ? `⚠ 1080p upscale partial — ${succeededClips}/${totalClips} clips upscaled, rest at 480p`
+                    ? `⚠ Mixed quality — ${succeededClips}/${totalClips} at 1080p, rest at 480p`
                     : overallStatus === 'all_failed'
-                      ? `✗ Upscale failed — all ${totalClips} clips using 480p source. See logs.`
-                      : `Upscale disabled via WAN_DISABLE_UPSCALE env`;
+                      ? `✗ Rendered at 480p for all ${totalClips} clips`
+                      : `High-quality upscale disabled`;
               return (
                 <details
                   key={variantIndex}
@@ -531,22 +544,17 @@ export default async function JobReviewPage({ params }: Props) {
       </div>
 
       {isProcessing && (
-        // Polish-25.2 Commit 12: silent 4s meta refresh (no user-
-        // facing "this page auto-refreshes" copy). The Working card
-        // uses a pulsing dot so users see something IS happening
-        // without a countdown timer or refresh notice.
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <span aria-hidden className="bg-fg inline-block h-2 w-2 animate-pulse rounded-full" />
-              Working
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="text-fg-muted text-sm">
-            Generation in progress. The pipeline usually finishes in a few minutes.
-            <meta httpEquiv="refresh" content="4" />
-          </CardContent>
-        </Card>
+        // Polish-31.0.82 FIX 10: richer processing card. Still a silent
+        // 4s meta refresh, but the body gets (1) a bigger status row
+        // with variant progress, (2) an animated progress strip, and
+        // (3) an "estimated time remaining" line derived from the
+        // median duration of the most recent completed runs.
+        <ProcessingCard
+          jobId={job.id}
+          jobVariantCount={job.variantCount}
+          variantsReady={sortedVariants.filter((v) => v.fileUrl && v.fileUrl.length > 0).length}
+          requestedAt={job.requestedAt}
+        />
       )}
 
       {isFailed && (

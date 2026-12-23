@@ -167,4 +167,16 @@
   input[type='number'] {
     -moz-appearance: textfield;
   }
+
+  /* Polish-31.0.82 FIX 10: sliding-shimmer animation used by the
+     /runs/[id] processing card's progress strip. Keep it slow + low-
+     contrast — motion without distraction. */
+  @keyframes slide {
+    0% {
+      transform: translateX(-100%);
+    }
+    100% {
+      transform: translateX(200%);
+    }
+  }
 }

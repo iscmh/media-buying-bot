@@ -56,7 +56,7 @@ export default async function RunsPage() {
     <AppShell crumbs={[{ label: 'Runs' }]}>
       <PageHeader
         title="Runs"
-        subtitle={`${jobs.length} recent generation ${jobs.length === 1 ? 'job' : 'jobs'}.`}
+        subtitle={`${jobs.length} recent ${jobs.length === 1 ? 'run' : 'runs'}.`}
       />
 
       {jobs.length === 0 ? (

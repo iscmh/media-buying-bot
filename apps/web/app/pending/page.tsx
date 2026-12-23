@@ -71,8 +71,8 @@ export default async function PendingPage() {
         title="Pending approval"
         subtitle={
           pending.length === 0
-            ? 'All caught up. New variants show up here as jobs complete.'
-            : `${pending.length} ${pending.length === 1 ? 'variant' : 'variants'} across runs waiting for review.`
+            ? 'All caught up.'
+            : `${pending.length} ${pending.length === 1 ? 'variant' : 'variants'} awaiting review.`
         }
       />
 

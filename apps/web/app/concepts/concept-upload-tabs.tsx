@@ -85,9 +85,6 @@ function ConceptUploadForm({ contentType }: { contentType: 'static' | 'ugc' }) {
       staticHeadline: stringFromForm(fd, 'staticHeadline'),
       staticPrimaryText: stringFromForm(fd, 'staticPrimaryText'),
       staticDescription: stringFromForm(fd, 'staticDescription'),
-      // Polish-31.0.73: optional free-form direction for the variations
-      // worker. Stored on the concept row's metadata.prompt_hint slot.
-      promptHint: stringFromForm(fd, 'promptHint'),
     };
     const finalName = name.trim().length > 0 ? name.trim() : undefined;
 
@@ -260,21 +257,10 @@ function ConceptUploadForm({ contentType }: { contentType: 'static' | 'ugc' }) {
           point of the pipeline is that the user just uploads the
           winning ad and the bot figures out the script. */}
 
-      {/* Polish-31.0.73: niche / source platform / offer URL / CPA / ROAS /
-          notes fields removed — user flagged them as busywork for the
-          Wan 4 variations flow. Single optional textarea replaces them:
-          free-form direction passed to the variations worker. */}
-      <div className="space-y-1.5">
-        <Label htmlFor="promptHint">Prompt hint (optional)</Label>
-        <textarea
-          id="promptHint"
-          name="promptHint"
-          rows={3}
-          maxLength={2000}
-          placeholder="Optional — any specific direction for the AI? e.g., 'keep the same actress ethnicity, target older audience'"
-          className="border-input bg-bg-elevated text-fg placeholder:text-fg-subtle focus:ring-ring min-h-[80px] w-full rounded-md border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-offset-1"
-        />
-      </div>
+      {/* Polish-31.0.82 FIX 3: prompt-hint moved to the generate form —
+          it's a per-generation directive, not a per-concept one. The
+          niche / source platform / offer URL / CPA / ROAS / notes
+          fields were removed earlier (Polish-31.0.73). */}
 
       {error && (
         <p className="text-sm text-[color:var(--destructive-color)]" role="alert">
