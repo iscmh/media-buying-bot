@@ -85,16 +85,7 @@ async function patchMetadata(jobId: string, patch: Record<string, unknown>): Pro
     .where(eq(schema.generationJobs.id, jobId));
 }
 
-/** Sentence-aware word-count chunker.
- *
- * Polish-31.0.81: rebalances across the minimum-required number of
- * chunks instead of greedy-filling. For a 320-word script with
- * maxWordsPerChunk=112, old behavior was [112, 112, 96] (plus a
- * stubby final clip). New behavior: numChunks = ceil(320/112) = 3,
- * target = ceil(320/3) = 107, producing [~107, ~107, ~106] — three
- * roughly-equal clips of ~43s each instead of two 45s + one short.
- * Total seconds / cost unchanged; the final video just reads better
- * without a dangling tail clip. */
+/** Sentence-aware word-count chunker. */
 function chunkScriptByWords(script: string, maxWordsPerChunk: number): string[] {
   const trimmed = script.trim();
   if (!trimmed) return [];
@@ -103,13 +94,10 @@ function chunkScriptByWords(script: string, maxWordsPerChunk: number): string[] 
     sentenceMatches && sentenceMatches.length > 0
       ? sentenceMatches.map((s) => s.trim()).filter(Boolean)
       : [trimmed];
-  const wc = (s: string) => s.split(/\s+/).filter(Boolean).length;
-  const totalWords = sentences.reduce((sum, s) => sum + wc(s), 0);
-  const numChunks = Math.max(1, Math.ceil(totalWords / maxWordsPerChunk));
-  const targetWordsPerChunk = Math.ceil(totalWords / numChunks);
   const chunks: string[] = [];
   let current: string[] = [];
   let currentWords = 0;
+  const wc = (s: string) => s.split(/\s+/).filter(Boolean).length;
   for (const sentence of sentences) {
     const sw = wc(sentence);
     if (sw > maxWordsPerChunk) {
@@ -124,7 +112,7 @@ function chunkScriptByWords(script: string, maxWordsPerChunk: number): string[] 
       }
       continue;
     }
-    if (currentWords + sw > targetWordsPerChunk && current.length > 0) {
+    if (currentWords + sw > maxWordsPerChunk && current.length > 0) {
       chunks.push(current.join(' '));
       current = [];
       currentWords = 0;

@@ -22,12 +22,12 @@ describe('Polish-21.0.15: POLISH_VERSION constant', () => {
     // covered by the existing 28.\d+.\d+ arm above.
   });
 
-  it('is currently 31.0.81 (Polish-31.0.81 — rebalance Wan 4 script chunker. User audited last run cost: $5 for ~90s video; audit confirmed the chunker was greedy-filling, producing 2 × 45s clips + 1 short tail (e.g. 112+112+96 for a 320-word script). Rebalanced chunkScriptByWords in packages/jobs/src/functions/generate-polish32-vidlab-variant.ts: now computes numChunks = ceil(totalWords / maxWordsPerChunk) and splits into N roughly-equal chunks (targetWordsPerChunk = ceil(totalWords / numChunks)) instead of greedy-filling to max. Total video length and VidLab cost unchanged; the final concat video just reads better without a dangling short clip. maxWordsPerChunk still enforced as hard ceiling for the sentence-oversize-split fallback.)', () => {
+  it('is currently 31.0.80 (Polish-31.0.80 — surface Wan 4 upscale status + extend per-clip timeout. User Wan 4 run completed end-to-end but the final video looked like 480p instead of 1080p and they had no way to tell whether the upscale actually ran: the per-clip upscale path in packages/jobs/src/functions/generate-polish32-vidlab-variant.ts silently falls back to the 480p source on timeout, upscale-failed, or env-disabled, with only a console.log for traceability. Three-part fix: (1) per-clip outcomes now tracked and persisted to metadata.polish32_variant_${i}_upscale_outcomes (array of {clipIndex, outcome: succeeded|timed_out|errored|disabled, elapsedMs, errorMessage?, sourceUrl, upscaledUrl, usedUrl}) and aggregated to polish32_variant_${i}_upscale_summary {totalClips, succeededClips, timedOutClips, erroredClips, disabled, overallStatus: all_succeeded|partial_fallback|all_failed|disabled}. (2) apps/web/app/runs/[id]/page.tsx renders a color-coded quality indicator per variant — green ✓ all_succeeded, yellow ⚠ partial_fallback, red ✗ all_failed, gray disabled — with a disclosure that lists per-clip outcome, elapsed seconds, and the error message if any. (3) bumped UPSCALE_HARD_TIMEOUT_MS 8m → 12m (Vercel maxDuration = 800s / 13.3m is the next ceiling) and added poll-cadence logging — console.logs the SUBMIT, each poll#N with status and elapsed seconds, and the final success/timeout/error — so Vercel runtime logs expose whether VidLab is returning queued/processing/succeeded over time. Retroactive: this is forward-only; a variant that completed before 31.0.80 shipped has no fields and the indicator stays hidden.)', () => {
     // The value MUST match packages/shared/src/polish-version.ts.
     // Bumping the constant without updating this pin fails CI —
     // that's the point: a version bump is a deliberate act, not
     // a silent edit.
-    expect(POLISH_VERSION).toBe('31.0.81');
+    expect(POLISH_VERSION).toBe('31.0.80');
   });
 
   it('POLISH_RELEASE_NAME is a non-empty human-readable slug', () => {
