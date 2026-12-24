@@ -11,6 +11,7 @@ import {
   type MetaLoginMode,
 } from '@mbb/shared';
 import { getSupabaseServerClient } from '@/lib/supabase/server';
+import { encodeOauthState } from '../oauth-state';
 
 /**
  * Polish-31.0.83 → Polish-31.0.88: Meta OAuth connect endpoint.
@@ -46,22 +47,6 @@ import { getSupabaseServerClient } from '@/lib/supabase/server';
 const META_DIALOG_URL_BASE = 'https://www.facebook.com';
 const STATE_COOKIE_NAME = '__Host-meta_oauth_state';
 const STATE_COOKIE_MAX_AGE_SECONDS = 600;
-
-export function encodeOauthState(mode: MetaLoginMode, nonce: string): string {
-  return `${mode}_${nonce}`;
-}
-
-export function decodeOauthState(state: string): { mode: MetaLoginMode; nonce: string } | null {
-  const sep = state.indexOf('_');
-  if (sep <= 0) return null;
-  const modeToken = state.slice(0, sep);
-  const nonce = state.slice(sep + 1);
-  if (!/^[a-f0-9]{32,}$/.test(nonce)) return null;
-  if (modeToken === 'bisu' || modeToken === 'user') {
-    return { mode: modeToken, nonce };
-  }
-  return null;
-}
 
 export async function GET(req: NextRequest): Promise<NextResponse> {
   const supabase = await getSupabaseServerClient();

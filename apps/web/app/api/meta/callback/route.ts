@@ -12,7 +12,7 @@ import { appsecretProof } from '@/lib/meta/signed-request';
 import { sanitizeException, sanitizeMetaResponse } from '@/lib/meta/sanitize-response';
 import { normalizeAdAccountId } from '@/lib/meta/account-id';
 import { getSupabaseServerClient } from '@/lib/supabase/server';
-import { decodeOauthState } from '../connect/route';
+import { decodeOauthState } from '../oauth-state';
 import { isUserIdInMetaUserOauthAllowlist } from '@mbb/shared';
 
 /**

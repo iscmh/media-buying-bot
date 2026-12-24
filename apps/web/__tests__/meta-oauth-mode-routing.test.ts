@@ -9,7 +9,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { decodeOauthState, encodeOauthState } from '../app/api/meta/connect/route';
+import { decodeOauthState, encodeOauthState } from '../app/api/meta/oauth-state';
 
 const CONNECT_SRC = readFileSync(resolve(__dirname, '../app/api/meta/connect/route.ts'), 'utf8');
 const CALLBACK_SRC = readFileSync(resolve(__dirname, '../app/api/meta/callback/route.ts'), 'utf8');
@@ -44,10 +44,14 @@ describe('Polish-31.0.88: /api/meta/connect mode routing', () => {
   });
 
   it('binds mode into the state value (no ?mode= trust on callback)', () => {
-    // encodeOauthState lives in the connect module and is imported by
-    // the callback.
+    // Polish-31.0.90: encodeOauthState / decodeOauthState moved from
+    // connect/route.ts into a dedicated oauth-state.ts module because
+    // Next.js 14 route files reject non-HTTP exports at build time.
+    // Both routes (and the callback) still bind/read mode through them.
     expect(CONNECT_SRC).toMatch(/encodeOauthState\(mode,\s*nonce\)/);
+    expect(CONNECT_SRC).toMatch(/from '\.\.\/oauth-state'/);
     expect(CALLBACK_SRC).toMatch(/decodeOauthState\(stateFromMeta\)/);
+    expect(CALLBACK_SRC).toMatch(/from '\.\.\/oauth-state'/);
   });
 
   it('encodeOauthState round-trips through decodeOauthState', () => {
