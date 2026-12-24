@@ -73,6 +73,20 @@ import { sendTelegramAlert } from '../telegram-notify';
 const CONCURRENCY = 3;
 
 /**
+ * Polish-31.0.87 (FIX 10): mirror apps/web/lib/meta/account-id.ts so
+ * the launcher scope gate can compare granular_scopes target_ids
+ * ('123' or 'act_123') against the stored ad_account_ids ('act_123')
+ * on equal footing. Keep this inline — the launcher is the only
+ * consumer in @mbb/jobs.
+ */
+function normalizeAdAccountId(id: string | number): string {
+  const s = String(id).trim();
+  if (s.startsWith('act_')) return s;
+  if (/^\d+$/.test(s)) return `act_${s}`;
+  throw new Error(`Invalid ad account ID shape: ${s}`);
+}
+
+/**
  * Polish-31.0.86: normalize the scopes_json jsonb on meta_connections
  * so the launcher scope guard can read a stable shape across both
  * legacy (string[]) and 0.86+ (debug_token snapshot) rows.
@@ -244,7 +258,29 @@ export const metaAdLauncher = inngest.createFunction(
         const adsManagementGranular = snapshot.granular_scopes.find(
           (g) => g.scope === 'ads_management',
         );
-        const accountGranted = adsManagementGranular?.target_ids.includes(adAccountId);
+        // Polish-31.0.87 (FIX 10): Meta sometimes returns target_ids
+        // as '123' and sometimes as 'act_123'; same for the
+        // ad_account_ids column. Normalize both sides before the
+        // membership check so the gate doesn't false-reject a
+        // correctly-granted account.
+        let normalizedAccount: string;
+        try {
+          normalizedAccount = normalizeAdAccountId(adAccountId);
+        } catch {
+          throw new NonRetriableError(
+            `Ad launch blocked: stored ad account id has an unexpected shape: ${adAccountId}`,
+          );
+        }
+        const normalizedTargets = adsManagementGranular
+          ? adsManagementGranular.target_ids.flatMap((t) => {
+              try {
+                return [normalizeAdAccountId(t)];
+              } catch {
+                return [];
+              }
+            })
+          : [];
+        const accountGranted = normalizedTargets.includes(normalizedAccount);
         // If granular_scopes is empty we accept the launch — pre-0.86
         // rows never persisted granular shape, and Meta sometimes omits
         // it even on fresh BISU tokens. The scope-array check above is

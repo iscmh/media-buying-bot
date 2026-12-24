@@ -4,15 +4,39 @@ import { encryptSecret, getDb, logAuditEvent, schema } from '@mbb/db';
 import { metaGraphBase, metaRedirectUri } from '@mbb/shared';
 import { appsecretProof } from '@/lib/meta/signed-request';
 import { sanitizeMetaResponse } from '@/lib/meta/sanitize-response';
+import { normalizeAdAccountId } from '@/lib/meta/account-id';
 import { getSupabaseServerClient } from '@/lib/supabase/server';
 
 /**
- * Polish-31.0.86: FB Login for Business callback.
+ * Polish-31.0.87: FB Login for Business callback.
  *
  * Verifies state (DB + cookie), exchanges code → BISU access token,
  * introspects the token via /v27.0/debug_token (NOT /me/permissions —
  * see below), fetches ad accounts, persists the encrypted token, and
  * redirects to the Settings UI.
+ *
+ * Polish-31.0.87 FIXES:
+ *   1. Short-circuit on scopes_insufficient — never call /me/adaccounts
+ *      when required scopes are missing. Redirect with the actionable
+ *      error right after the debug_token check.
+ *   2. Diagnostic audit event `meta_fb_login_business_debug_token_result`
+ *      fires BEFORE any downstream Graph call. Safe fields only —
+ *      never logs the token, the appsecret_proof, or the raw body.
+ *   3. markConnectionRevoked now takes a specific connectionId. It can
+ *      no longer revoke every row for a userId — a BISU OAuth failure
+ *      will NEVER touch the user's BYOK row.
+ *   4. The callback upsert matches on the full identity triple
+ *      (user_id, connection_method='fb_login_business', system_user_id).
+ *      It can never clobber a BYOK row or a sibling BISU row.
+ *   5. Primary BISU asset discovery reads the delegated ad accounts
+ *      from granular_scopes[ads_management|ads_read].target_ids and
+ *      fetches each /act_{id} directly. Avoids /me/adaccounts's known-
+ *      flaky state in app-review-pending apps.
+ *   6. Fallback: /me/adaccounts with minimal fields first, then
+ *      progressive expansion. Only when granular_scopes is missing/
+ *      empty. Never crashes the callback; logs what succeeded.
+ *   7. All ad account IDs flow through normalizeAdAccountId so the
+ *      'act_' prefix inconsistency across Meta endpoints is absorbed.
  *
  * Why /debug_token and not /me/permissions
  * ----------------------------------------
@@ -26,12 +50,9 @@ import { getSupabaseServerClient } from '@/lib/supabase/server';
  * The correct introspection endpoint is `/v27.0/debug_token`, called
  * server-to-server with an "app access token" (`{APP_ID}|{APP_SECRET}`)
  * in the `access_token` param and the BISU token in `input_token`.
- * This returns the actual granted scopes, granular_scopes (per ad
- * account task delegation), token type, issuing app_id, validity, and
- * expiry.
  *
  * Non-expiring BISU tokens — no short-lived → long-lived exchange is
- * needed (unlike the legacy /api/auth/meta/* flow).
+ * needed.
  */
 
 const STATE_COOKIE_NAME = '__Host-meta_oauth_state';
@@ -40,6 +61,23 @@ function errorRedirect(req: NextRequest, code: string): NextResponse {
   const url = new URL('/settings/connections', req.url);
   url.searchParams.set('tab', 'meta');
   url.searchParams.set('error', code);
+  const res = NextResponse.redirect(url);
+  res.cookies.set({
+    name: STATE_COOKIE_NAME,
+    value: '',
+    path: '/',
+    maxAge: 0,
+    secure: true,
+    httpOnly: true,
+    sameSite: 'lax',
+  });
+  return res;
+}
+
+function redirectWith(req: NextRequest, params: Record<string, string>): NextResponse {
+  const url = new URL('/settings/connections', req.url);
+  url.searchParams.set('tab', 'meta');
+  for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
   const res = NextResponse.redirect(url);
   res.cookies.set({
     name: STATE_COOKIE_NAME,
@@ -79,24 +117,11 @@ interface DebugTokenResponse {
 }
 
 // Polish-31.0.86: scopes the user MUST grant for the app to function.
-// If any is missing we mark the connection revoked with
-// `scopes_insufficient` and redirect the UI with an actionable error.
-// ads_read is pulled in as a dependency of ads_management and usually
-// comes along for the ride, so it's not strictly required.
+// If any is missing we short-circuit with `scopes_insufficient` BEFORE
+// touching /me/adaccounts.
 const REQUIRED_SCOPES: readonly string[] = ['ads_management', 'business_management'];
 
-interface MetaAdAccountRaw {
-  id: string;
-  name?: string;
-  account_status?: number;
-  currency?: string;
-  timezone_name?: string;
-  business?: { id?: string; name?: string } | null;
-  tasks?: string[];
-}
-
-// Shape persisted to meta_connections.ad_accounts_json. Matches the
-// drizzle schema's declared $type<Array<{...}>>.
+// Shape persisted to meta_connections.ad_accounts_json.
 interface AdAccountItem {
   id: string;
   name: string;
@@ -107,25 +132,40 @@ interface AdAccountItem {
   tasks?: string[];
 }
 
-interface AdAccountsResponseShape {
-  data?: MetaAdAccountRaw[];
+interface ActDirectResponse {
+  id?: string;
+  name?: string;
+  account_status?: number;
+  currency?: string;
+  timezone_name?: string;
   error?: { message?: string; code?: number; type?: string };
 }
 
-function normalizeAdAccount(raw: MetaAdAccountRaw): AdAccountItem {
-  return {
-    id: raw.id,
-    name: raw.name ?? raw.id,
-    account_status: raw.account_status,
-    currency: raw.currency,
-    timezone_name: raw.timezone_name,
-    business: raw.business ?? null,
-    tasks: raw.tasks,
-  };
+interface MeAdAccountsListEntry {
+  id?: string;
+  name?: string;
+  account_status?: number;
+  currency?: string;
+  timezone_name?: string;
+  business?: { id?: string; name?: string } | null;
+  tasks?: string[];
 }
 
+interface MeAdAccountsResponseShape {
+  data?: MeAdAccountsListEntry[];
+  error?: { message?: string; code?: number; type?: string };
+}
+
+/**
+ * Polish-31.0.87 (FIX 3): revoke ONE specific connection row by its id.
+ * The pre-0.87 signature took a userId and swept every active row for
+ * that user, which would nuke a BYOK row sitting alongside a failed
+ * BISU attempt. Callers that have no existing row to revoke (brand-new
+ * OAuth attempts) must skip this helper entirely — there is nothing to
+ * revoke, just audit-log and redirect.
+ */
 async function markConnectionRevoked(args: {
-  userId: string;
+  connectionId: string;
   revokeReason: string;
 }): Promise<void> {
   const db = getDb();
@@ -138,13 +178,185 @@ async function markConnectionRevoked(args: {
       revokeReason: args.revokeReason,
       lastValidAt: null,
     })
-    .where(
-      and(
-        eq(schema.metaConnections.userId, args.userId),
-        isNull(schema.metaConnections.deletedAt),
-        isNull(schema.metaConnections.revokedAt),
-      ),
-    );
+    .where(eq(schema.metaConnections.id, args.connectionId));
+}
+
+/**
+ * Polish-31.0.87 (FIX 4): find the existing BISU row for the (userId,
+ * app_id, system_user_id) identity. Returns null when this is a brand-
+ * new attempt (no prior row). systemUserId null/undefined also returns
+ * null — we never match purely on userId.
+ */
+async function findExistingBisuConnection(
+  userId: string,
+  systemUserId: string | null | undefined,
+): Promise<{ id: string } | null> {
+  if (!systemUserId) return null;
+  const db = getDb();
+  const existing = await db.query.metaConnections.findFirst({
+    where: and(
+      eq(schema.metaConnections.userId, userId),
+      eq(schema.metaConnections.connectionMethod, 'fb_login_business'),
+      eq(schema.metaConnections.systemUserId, systemUserId),
+      isNull(schema.metaConnections.deletedAt),
+    ),
+    columns: { id: true },
+  });
+  return existing ?? null;
+}
+
+/**
+ * Polish-31.0.87 (FIX 5): fetch one /act_{id} directly. Returns the
+ * normalized AdAccountItem on success, or null on any failure
+ * (non-2xx, body.error, missing id). Sanitized diagnostics are logged
+ * per failure; the caller decides what to do on all-fail.
+ */
+async function fetchAdAccountDirect(args: {
+  userId: string;
+  accountId: string;
+  accessToken: string;
+  appSecret: string;
+}): Promise<AdAccountItem | null> {
+  const { userId, accountId, accessToken, appSecret } = args;
+  const proof = appsecretProof(accessToken, appSecret);
+  try {
+    const url = new URL(`${metaGraphBase()}/${accountId}`);
+    url.searchParams.set('fields', 'id,name,account_status,currency,timezone_name');
+    url.searchParams.set('access_token', accessToken);
+    url.searchParams.set('appsecret_proof', proof);
+    const res = await fetch(url.toString(), { cache: 'no-store' });
+    const body = (await res.json().catch(() => ({}))) as ActDirectResponse;
+    if (!res.ok || body.error || !body.id) {
+      await logAuditEvent({
+        userId,
+        eventType: 'meta_fb_login_business_act_direct_failed',
+        eventData: {
+          ad_account_id: accountId,
+          http_status: res.status,
+          sanitized_response: sanitizeMetaResponse({
+            http_status: res.status,
+            error_code: body.error?.code ?? null,
+            error_type: body.error?.type ?? null,
+            error_message: body.error?.message ?? null,
+          }),
+        },
+      });
+      return null;
+    }
+    return {
+      id: normalizeAdAccountId(body.id),
+      name: body.name ?? body.id,
+      account_status: body.account_status,
+      currency: body.currency,
+      timezone_name: body.timezone_name,
+    };
+  } catch (err) {
+    await logAuditEvent({
+      userId,
+      eventType: 'meta_fb_login_business_act_direct_failed',
+      eventData: {
+        ad_account_id: accountId,
+        fetch_error: err instanceof Error ? err.message : String(err),
+      },
+    });
+    return null;
+  }
+}
+
+/**
+ * Polish-31.0.87 (FIX 6): /me/adaccounts with progressive field
+ * expansion. Minimal `id,name` first; if that fails we give up. If it
+ * succeeds, try adding `account_status`, then `currency`, then
+ * `timezone_name`, then `business{id,name}`. The expansion that first
+ * fails is logged and we fall back to the last-good field set.
+ */
+async function fetchMeAdAccountsFallback(args: {
+  userId: string;
+  accessToken: string;
+  appSecret: string;
+}): Promise<AdAccountItem[] | null> {
+  const { userId, accessToken, appSecret } = args;
+  const proof = appsecretProof(accessToken, appSecret);
+
+  const callWith = async (fields: string) => {
+    const url = new URL(`${metaGraphBase()}/me/adaccounts`);
+    url.searchParams.set('fields', fields);
+    url.searchParams.set('limit', '100');
+    url.searchParams.set('access_token', accessToken);
+    url.searchParams.set('appsecret_proof', proof);
+    const res = await fetch(url.toString(), { cache: 'no-store' });
+    const body = (await res.json().catch(() => ({}))) as MeAdAccountsResponseShape;
+    const ok = res.ok && !body.error && Array.isArray(body.data);
+    return { ok, http_status: res.status, body };
+  };
+
+  // Minimal probe.
+  const minimal = await callWith('id,name');
+  if (!minimal.ok) {
+    await logAuditEvent({
+      userId,
+      eventType: 'meta_fb_login_business_me_adaccounts_fallback_failed',
+      eventData: {
+        attempted_fields: 'id,name',
+        sanitized_response: sanitizeMetaResponse({
+          http_status: minimal.http_status,
+          error_code: minimal.body.error?.code ?? null,
+          error_type: minimal.body.error?.type ?? null,
+          error_message: minimal.body.error?.message ?? null,
+        }),
+      },
+    });
+    return null;
+  }
+
+  // Progressive expansion. On the first failure, we keep lastGood.
+  const expansions = [
+    'id,name,account_status',
+    'id,name,account_status,currency',
+    'id,name,account_status,currency,timezone_name',
+    'id,name,account_status,currency,timezone_name,business{id,name}',
+  ];
+  let lastGood = minimal.body;
+  for (const fields of expansions) {
+    const next = await callWith(fields);
+    if (!next.ok) {
+      await logAuditEvent({
+        userId,
+        eventType: 'meta_fb_login_business_me_adaccounts_expansion_failed',
+        eventData: {
+          attempted_fields: fields,
+          sanitized_response: sanitizeMetaResponse({
+            http_status: next.http_status,
+            error_code: next.body.error?.code ?? null,
+            error_type: next.body.error?.type ?? null,
+            error_message: next.body.error?.message ?? null,
+          }),
+        },
+      });
+      break;
+    }
+    lastGood = next.body;
+  }
+
+  const list = Array.isArray(lastGood.data) ? lastGood.data : [];
+  const out: AdAccountItem[] = [];
+  for (const entry of list) {
+    if (!entry.id) continue;
+    try {
+      out.push({
+        id: normalizeAdAccountId(entry.id),
+        name: entry.name ?? entry.id,
+        account_status: entry.account_status,
+        currency: entry.currency,
+        timezone_name: entry.timezone_name,
+        business: entry.business ?? null,
+        tasks: entry.tasks,
+      });
+    } catch {
+      // Unparseable id — skip.
+    }
+  }
+  return out;
 }
 
 export async function GET(req: NextRequest): Promise<NextResponse> {
@@ -184,8 +396,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 
   const db = getDb();
 
-  // Prune anything older than 10 min on access — cheap belt-and-braces
-  // sweep alongside the server-side cleanup helper in migration 0048.
+  // Prune anything older than 10 min on access.
   try {
     await db
       .delete(schema.metaOauthPendingStates)
@@ -201,7 +412,6 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   if (!dbState || dbState.userId !== user.id) {
     return errorRedirect(req, 'invalid_state');
   }
-  // Consume the state row — one-shot.
   await db
     .delete(schema.metaOauthPendingStates)
     .where(eq(schema.metaOauthPendingStates.state, stateFromMeta));
@@ -247,15 +457,11 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   // IMPORTANT — `access_token` here is the "app access token" format
   // `{META_APP_ID}|{META_APP_SECRET}` (literal `|` between the two).
   // This is the ONLY place in the codebase that should ever construct
-  // that string. Never log it, never put it in a user-facing response,
-  // never return it from a step.run.
+  // that string. Never log it, never put it in a user-facing response.
   let debugData: DebugTokenData;
   try {
     const dtUrl = new URL(`${metaGraphBase()}/debug_token`);
     dtUrl.searchParams.set('input_token', accessToken);
-    // App access token — see note above. Not sent through callMeta
-    // because this introspection flow uses the app token, not a
-    // user/BISU token, and doesn't fit the per-connection chokepoint.
     dtUrl.searchParams.set('access_token', `${appId}|${appSecret}`);
     const dtRes = await fetch(dtUrl.toString(), { method: 'GET', cache: 'no-store' });
     const dtBody = (await dtRes.json().catch(() => ({}))) as DebugTokenResponse;
@@ -268,7 +474,8 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
           sanitized_body: sanitizeMetaResponse(dtBody),
         },
       });
-      await markConnectionRevoked({ userId: user.id, revokeReason: 'debug_token_call_failed' });
+      // No existing row to revoke — this attempt never got far enough
+      // to persist a row for this (user, system_user_id). Audit only.
       return errorRedirect(req, 'token_validation_failed');
     }
     debugData = dtBody.data ?? {};
@@ -278,9 +485,42 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       eventType: 'meta_fb_login_business_debug_token_failed',
       eventData: { fetch_error: err instanceof Error ? err.message : String(err) },
     });
-    await markConnectionRevoked({ userId: user.id, revokeReason: 'debug_token_call_failed' });
     return errorRedirect(req, 'token_validation_failed');
   }
+
+  // Polish-31.0.87 (FIX 2): record safe debug_token diagnostics BEFORE
+  // any downstream call. Never logs the input_token, the
+  // appsecret_proof, the META_APP_SECRET, or the raw body.
+  const grantedScopes = Array.isArray(debugData.scopes) ? debugData.scopes : [];
+  const missingScopes = REQUIRED_SCOPES.filter((s) => !grantedScopes.includes(s));
+  const granularScopes = Array.isArray(debugData.granular_scopes)
+    ? debugData.granular_scopes.map((g) => ({
+        scope: g.scope,
+        target_ids: Array.isArray(g.target_ids) ? g.target_ids : [],
+      }))
+    : [];
+  const granularScopesSummary = granularScopes.map((g) => ({
+    scope: g.scope,
+    target_count: g.target_ids.length,
+  }));
+  const granularScopeTargetsCount = granularScopes.reduce((n, g) => n + g.target_ids.length, 0);
+  const appIdMatch = debugData.app_id === appId;
+
+  await logAuditEvent({
+    userId: user.id,
+    eventType: 'meta_fb_login_business_debug_token_result',
+    eventData: {
+      granted_scopes: grantedScopes,
+      missing_scopes: missingScopes,
+      token_type: debugData.type ?? null,
+      app_id_match: appIdMatch,
+      is_valid: debugData.is_valid ?? false,
+      expires_at: debugData.expires_at ?? null,
+      data_access_expires_at: debugData.data_access_expires_at ?? null,
+      granular_scope_targets_count: granularScopeTargetsCount,
+      granular_scopes_summary: granularScopesSummary,
+    },
+  });
 
   // Check 2: is_valid.
   if (debugData.is_valid !== true) {
@@ -292,28 +532,39 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
         sanitized_debug: sanitizeMetaResponse(debugData),
       },
     });
-    await markConnectionRevoked({ userId: user.id, revokeReason: 'token_invalid' });
+    // Polish-31.0.87 (FIX 3): only revoke if there's an existing row
+    // for this (user, system_user_id). A brand-new attempt that fails
+    // is_valid has no row yet — audit-log only.
+    const existing = await findExistingBisuConnection(user.id, debugData.user_id);
+    if (existing) {
+      await markConnectionRevoked({
+        connectionId: existing.id,
+        revokeReason: 'token_invalid',
+      });
+    }
     return errorRedirect(req, 'token_invalid');
   }
 
-  // Check 3 (security-critical): app_id must match ours. A token from
-  // a different Meta app must NEVER be accepted.
+  // Check 3 (security-critical): app_id must match ours.
   if (debugData.app_id !== appId) {
     await logAuditEvent({
       userId: user.id,
       eventType: 'meta_fb_login_business_wrong_app_id',
       eventData: {
-        // Log ONLY the received app_id — never the token.
         received_app_id: debugData.app_id ?? null,
       },
     });
-    await markConnectionRevoked({ userId: user.id, revokeReason: 'wrong_app_id' });
+    const existing = await findExistingBisuConnection(user.id, debugData.user_id);
+    if (existing) {
+      await markConnectionRevoked({
+        connectionId: existing.id,
+        revokeReason: 'wrong_app_id',
+      });
+    }
     return errorRedirect(req, 'wrong_app_id');
   }
 
-  // Check 4: non-blocking warning if type !== SYSTEM_USER. The token
-  // may still be functional but the FB Login for Business config isn't
-  // issuing BISU tokens as expected.
+  // Check 4: non-blocking warning if type !== SYSTEM_USER.
   if (debugData.type !== 'SYSTEM_USER') {
     await logAuditEvent({
       userId: user.id,
@@ -322,19 +573,36 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     });
   }
 
-  // Check 5: required scopes present.
-  const grantedScopes = Array.isArray(debugData.scopes) ? debugData.scopes : [];
-  const missingScopes = REQUIRED_SCOPES.filter((s) => !grantedScopes.includes(s));
+  // Polish-31.0.87 (FIX 1): short-circuit on scopes_insufficient. Do
+  // NOT call /me/adaccounts or /act_{id} when required scopes are
+  // missing. Revoke the specific BISU row if one exists; otherwise
+  // just audit-log and redirect.
   const scopesInsufficient = missingScopes.length > 0;
-
-  // Normalize granular_scopes so downstream readers never have to deal
-  // with undefined target_ids.
-  const granularScopes = Array.isArray(debugData.granular_scopes)
-    ? debugData.granular_scopes.map((g) => ({
-        scope: g.scope,
-        target_ids: Array.isArray(g.target_ids) ? g.target_ids : [],
-      }))
-    : [];
+  if (scopesInsufficient) {
+    await logAuditEvent({
+      userId: user.id,
+      eventType: 'meta_fb_login_business_scopes_insufficient',
+      eventData: {
+        granted_scopes: grantedScopes,
+        missing_scopes: missingScopes,
+        token_type: debugData.type ?? null,
+        app_id_match: appIdMatch,
+        is_valid: debugData.is_valid ?? false,
+        granular_scopes: granularScopesSummary,
+      },
+    });
+    const existing = await findExistingBisuConnection(user.id, debugData.user_id);
+    if (existing) {
+      await markConnectionRevoked({
+        connectionId: existing.id,
+        revokeReason: 'scopes_insufficient',
+      });
+    }
+    return redirectWith(req, {
+      error: 'insufficient_permissions',
+      missing: missingScopes.join(','),
+    });
+  }
 
   // Check 7 (non-blocking): BISU tokens should have expires_at = 0.
   if (typeof debugData.expires_at === 'number' && debugData.expires_at !== 0) {
@@ -345,12 +613,10 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     });
   }
 
-  // Fetch /me + /me/adaccounts with appsecret_proof.
+  // Fetch /me — identity only. The BISU user_id is debugData.user_id;
+  // /me adds the human-readable name + client_business_id.
   const proof = appsecretProof(accessToken, appSecret);
   let meData: MeResponse = {};
-  let adAccounts: AdAccountItem[] = [];
-  let adAccountsFetchError: string | null = null;
-  let adAccountsFetchSanitized: unknown = null;
   try {
     const meUrl = new URL(`${metaGraphBase()}/me`);
     meUrl.searchParams.set('fields', 'id,name,client_business_id');
@@ -366,63 +632,6 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       });
       return errorRedirect(req, 'me_failed');
     }
-
-    // Polish-31.0.86: robust /me/adaccounts error handling.
-    const aaUrl = new URL(`${metaGraphBase()}/me/adaccounts`);
-    aaUrl.searchParams.set(
-      'fields',
-      'id,name,account_status,currency,timezone_name,business{id,name},tasks',
-    );
-    aaUrl.searchParams.set('limit', '100');
-    aaUrl.searchParams.set('access_token', accessToken);
-    aaUrl.searchParams.set('appsecret_proof', proof);
-    const aaRes = await fetch(aaUrl.toString(), { cache: 'no-store' });
-    const aaBody = (await aaRes.json().catch(() => ({}))) as AdAccountsResponseShape;
-
-    if (!aaRes.ok || aaBody.error) {
-      adAccountsFetchError = 'adaccounts_fetch_failed';
-      adAccountsFetchSanitized = {
-        http_status: aaRes.status,
-        error_code: aaBody.error?.code ?? null,
-        error_type: aaBody.error?.type ?? null,
-        error_message: aaBody.error?.message ?? null,
-      };
-    } else if (!Array.isArray(aaBody.data)) {
-      // 200 OK but body shape is unexpected — treat as fetch failure.
-      adAccountsFetchError = 'adaccounts_fetch_failed';
-      adAccountsFetchSanitized = {
-        http_status: aaRes.status,
-        reason: 'missing_data_array',
-      };
-    } else {
-      // Cross-check against granular_scopes[ads_management].target_ids.
-      const adsManagementTargets = new Set(
-        granularScopes.find((g) => g.scope === 'ads_management')?.target_ids ?? [],
-      );
-      const adsReadTargets = new Set(
-        granularScopes.find((g) => g.scope === 'ads_read')?.target_ids ?? [],
-      );
-
-      const allAccounts = aaBody.data.map(normalizeAdAccount);
-
-      // Warn (not block) when /me/adaccounts returns an account that
-      // isn't in any granular_scope target list — Meta sometimes rolls
-      // out these feeds inconsistently.
-      for (const acct of allAccounts) {
-        if (!adsManagementTargets.has(acct.id) && !adsReadTargets.has(acct.id)) {
-          await logAuditEvent({
-            userId: user.id,
-            eventType: 'meta_fb_login_business_adaccount_not_in_granular',
-            eventData: { ad_account_id: acct.id },
-          });
-        }
-      }
-
-      // Final filter: present in /me/adaccounts AND in
-      // granular_scopes[ads_management].target_ids. The task is what
-      // actually determines whether we can launch on the account.
-      adAccounts = allAccounts.filter((a) => adsManagementTargets.has(a.id));
-    }
   } catch (err) {
     await logAuditEvent({
       userId: user.id,
@@ -432,19 +641,75 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     return errorRedirect(req, 'metadata_failed');
   }
 
-  if (adAccountsFetchError) {
-    await logAuditEvent({
-      userId: user.id,
-      eventType: 'meta_fb_login_business_adaccounts_fetch_failed',
-      eventData: {
-        sanitized_response: sanitizeMetaResponse(adAccountsFetchSanitized),
-      },
-    });
-    await markConnectionRevoked({ userId: user.id, revokeReason: 'adaccounts_fetch_failed' });
-    return errorRedirect(req, 'adaccounts_fetch_failed');
+  // Polish-31.0.87 (FIX 5): primary BISU asset discovery via
+  // granular_scopes + /act_{id} direct. Build the union of
+  // ads_management + ads_read target_ids, normalize them, then fetch
+  // each one directly.
+  const adsManagementTargets =
+    granularScopes.find((g) => g.scope === 'ads_management')?.target_ids ?? [];
+  const adsReadTargets = granularScopes.find((g) => g.scope === 'ads_read')?.target_ids ?? [];
+  const targetAccountIds: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of [...adsManagementTargets, ...adsReadTargets]) {
+    try {
+      const normalized = normalizeAdAccountId(raw);
+      if (!seen.has(normalized)) {
+        seen.add(normalized);
+        targetAccountIds.push(normalized);
+      }
+    } catch {
+      // Skip unparseable ids.
+    }
   }
 
-  // Build the scopes_json snapshot that will land on the row.
+  let adAccounts: AdAccountItem[] = [];
+  let discoveryPath: 'granular_scopes' | 'me_adaccounts_fallback' | 'none' = 'none';
+  let allDirectFailed = false;
+
+  if (targetAccountIds.length > 0) {
+    discoveryPath = 'granular_scopes';
+    const results = await Promise.all(
+      targetAccountIds.map((id) =>
+        fetchAdAccountDirect({ userId: user.id, accountId: id, accessToken, appSecret }),
+      ),
+    );
+    const successes = results.filter((r): r is AdAccountItem => r !== null);
+    if (successes.length === 0) {
+      allDirectFailed = true;
+    } else {
+      adAccounts = successes;
+    }
+  } else {
+    // Polish-31.0.87 (FIX 6): granular_scopes missing/empty — fall
+    // back to /me/adaccounts with progressive field expansion.
+    await logAuditEvent({
+      userId: user.id,
+      eventType: 'meta_fb_login_business_discovery_fallback',
+      eventData: {
+        reason: 'granular_scopes_empty',
+      },
+    });
+    const fallback = await fetchMeAdAccountsFallback({
+      userId: user.id,
+      accessToken,
+      appSecret,
+    });
+    if (fallback !== null) {
+      discoveryPath = 'me_adaccounts_fallback';
+      adAccounts = fallback;
+    }
+  }
+
+  // Encrypt + upsert.
+  const encrypted = await encryptSecret(accessToken);
+  const now = new Date();
+
+  // Polish-31.0.87 (FIX 4): scope the upsert to the full identity
+  // triple. NEVER match on userId alone — that could return a BYOK
+  // row or a sibling BISU row, which this upsert would then clobber.
+  const existing = await findExistingBisuConnection(user.id, debugData.user_id);
+
+  // Build the scopes_json snapshot.
   const scopesSnapshot = {
     scopes: grantedScopes,
     granular_scopes: granularScopes,
@@ -453,29 +718,20 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     debug_token_at: new Date().toISOString(),
   };
 
-  // Encrypt + upsert.
-  const encrypted = await encryptSecret(accessToken);
-  const now = new Date();
-  const existing = await db.query.metaConnections.findFirst({
-    where: and(
-      eq(schema.metaConnections.userId, user.id),
-      isNull(schema.metaConnections.deletedAt),
-    ),
-    columns: { id: true },
-  });
-
-  const noAdAccountsGranted = !scopesInsufficient && adAccounts.length === 0;
-  const shouldRevoke = scopesInsufficient || noAdAccountsGranted;
-  const revokeReason = scopesInsufficient
-    ? 'scopes_insufficient'
-    : noAdAccountsGranted
+  const noAdAccountsGranted = discoveryPath === 'granular_scopes' && targetAccountIds.length === 0;
+  const noAccessibleAdAccounts = discoveryPath === 'granular_scopes' && allDirectFailed;
+  const noAdAccountsAtAll = discoveryPath === 'me_adaccounts_fallback' && adAccounts.length === 0;
+  const shouldRevoke = noAdAccountsGranted || noAccessibleAdAccounts || noAdAccountsAtAll;
+  const revokeReason: string | null = noAccessibleAdAccounts
+    ? 'no_accessible_ad_accounts'
+    : noAdAccountsGranted || noAdAccountsAtAll
       ? 'no_ad_accounts_granted'
       : null;
 
   const commonCols = {
     accessTokenEncrypted: encrypted,
-    fbUserId: meData.id ?? null,
-    systemUserId: meData.id ?? null,
+    fbUserId: debugData.user_id ?? meData.id ?? null,
+    systemUserId: debugData.user_id ?? meData.id ?? null,
     clientBusinessId: meData.client_business_id ?? null,
     scopesJson: scopesSnapshot,
     adAccountsJson: adAccounts,
@@ -505,70 +761,27 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 
   await logAuditEvent({
     userId: user.id,
-    eventType: scopesInsufficient
-      ? 'meta_fb_login_business_scopes_insufficient'
-      : noAdAccountsGranted
-        ? 'meta_fb_login_business_no_ad_accounts'
-        : 'meta_fb_login_business_connected',
+    eventType: shouldRevoke
+      ? 'meta_fb_login_business_no_ad_accounts'
+      : 'meta_fb_login_business_connected',
     eventData: {
-      fb_user_id: meData.id ?? null,
+      fb_user_id: debugData.user_id ?? meData.id ?? null,
       client_business_id: meData.client_business_id ?? null,
       ad_account_count: adAccounts.length,
       granted_scopes: grantedScopes,
       missing_scopes: missingScopes,
       token_type: debugData.type ?? null,
-      // Intentionally NOT logging the token itself.
+      discovery_path: discoveryPath,
+      revoke_reason: revokeReason,
     },
   });
 
-  if (scopesInsufficient) {
-    const errUrl = new URL('/settings/connections', req.url);
-    errUrl.searchParams.set('tab', 'meta');
-    errUrl.searchParams.set('error', 'scopes_insufficient');
-    errUrl.searchParams.set('missing', missingScopes.join(','));
-    const res = NextResponse.redirect(errUrl);
-    res.cookies.set({
-      name: STATE_COOKIE_NAME,
-      value: '',
-      path: '/',
-      maxAge: 0,
-      secure: true,
-      httpOnly: true,
-      sameSite: 'lax',
-    });
-    return res;
+  if (shouldRevoke) {
+    return redirectWith(req, { error: 'no_ad_accounts' });
   }
 
-  if (noAdAccountsGranted) {
-    const errUrl = new URL('/settings/connections', req.url);
-    errUrl.searchParams.set('tab', 'meta');
-    errUrl.searchParams.set('error', 'no_ad_accounts');
-    const res = NextResponse.redirect(errUrl);
-    res.cookies.set({
-      name: STATE_COOKIE_NAME,
-      value: '',
-      path: '/',
-      maxAge: 0,
-      secure: true,
-      httpOnly: true,
-      sameSite: 'lax',
-    });
-    return res;
-  }
-
-  const success = new URL('/settings/connections', req.url);
-  success.searchParams.set('tab', 'meta');
-  success.searchParams.set('connected', '1');
-  if (connectionId) success.searchParams.set('connection_id', connectionId);
-  const res = NextResponse.redirect(success);
-  res.cookies.set({
-    name: STATE_COOKIE_NAME,
-    value: '',
-    path: '/',
-    maxAge: 0,
-    secure: true,
-    httpOnly: true,
-    sameSite: 'lax',
+  return redirectWith(req, {
+    connected: '1',
+    ...(connectionId ? { connection_id: connectionId } : {}),
   });
-  return res;
 }

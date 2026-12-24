@@ -4,18 +4,48 @@
  * the token that triggered it (e.g. inside an error message string), so
  * we never log the raw body — only this sanitized copy.
  *
+ * Polish-31.0.87 (FIX 8): also scans WITHIN string values for secret
+ * patterns, since a token can appear inside an error message or inside
+ * a URL fragment embedded in a JSON blob.
+ *
  * Rules:
  *   - Any key whose name (case-insensitive) contains 'token', 'secret',
  *     or 'proof' is replaced with '[REDACTED]'.
  *   - Strings are capped at 2000 chars so an accidentally-long Meta
  *     error (e.g. a stringified HTML page from a proxy) can't bloat
  *     the audit row.
+ *   - Strings are then scanned for known secret shapes
+ *     (EAA* access tokens, long hex strings, access_token=... /
+ *     appsecret_proof=... / input_token=... / client_secret=...
+ *     fragments) and those matches are replaced with '[REDACTED]'.
  *   - The output is a fresh object — the input is never mutated.
  */
 
 const REDACTED = '[REDACTED]';
 const MAX_STRING_LENGTH = 2000;
 const SENSITIVE_KEY_RE = /token|secret|proof/i;
+
+// Polish-31.0.87 (FIX 8): patterns that match known secret shapes
+// WITHIN string values — used in addition to key-name redaction.
+const SECRET_PATTERNS: readonly RegExp[] = [
+  // FB access tokens typically start with EAA
+  /EAA[A-Za-z0-9_-]{20,}/g,
+  // long hex strings (possible appsecret_proof or hashes)
+  /\b[A-Fa-f0-9]{32,}\b/g,
+  // access_token=... in URL fragments or JSON blobs
+  /access_token[=:]\s*[^\s"&]+/gi,
+  /appsecret_proof[=:]\s*[^\s"&]+/gi,
+  /input_token[=:]\s*[^\s"&]+/gi,
+  /client_secret[=:]\s*[^\s"&]+/gi,
+];
+
+function redactSecrets(s: string): string {
+  let out = s;
+  for (const re of SECRET_PATTERNS) {
+    out = out.replace(re, REDACTED);
+  }
+  return out;
+}
 
 export function sanitizeMetaResponse(body: unknown): unknown {
   return redact(body, 0);
@@ -28,9 +58,9 @@ function redact(value: unknown, depth: number): unknown {
   if (value === null || value === undefined) return value;
 
   if (typeof value === 'string') {
-    return value.length > MAX_STRING_LENGTH
-      ? `${value.slice(0, MAX_STRING_LENGTH)}…[truncated]`
-      : value;
+    const capped =
+      value.length > MAX_STRING_LENGTH ? `${value.slice(0, MAX_STRING_LENGTH)}…[truncated]` : value;
+    return redactSecrets(capped);
   }
 
   if (typeof value === 'number' || typeof value === 'boolean') {
@@ -44,10 +74,14 @@ function redact(value: unknown, depth: number): unknown {
   if (typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      // Polish-31.0.87 (FIX 8): keys themselves may carry secret shapes
+      // (unlikely but possible), so redact the key text too — then the
+      // redacted key is the one that lands in the output object.
+      const safeKey = redactSecrets(key);
       if (SENSITIVE_KEY_RE.test(key)) {
-        out[key] = REDACTED;
+        out[safeKey] = REDACTED;
       } else {
-        out[key] = redact(val, depth + 1);
+        out[safeKey] = redact(val, depth + 1);
       }
     }
     return out;
