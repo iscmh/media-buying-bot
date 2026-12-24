@@ -23,7 +23,15 @@ type Tab = 'providers' | 'meta' | 'telegram';
 const VALID_TABS: readonly Tab[] = ['providers', 'meta', 'telegram'];
 
 interface Props {
-  searchParams: Promise<{ tab?: string; oauth_error?: string; oauth?: string }>;
+  searchParams: Promise<{
+    tab?: string;
+    oauth_error?: string;
+    oauth?: string;
+    // Polish-31.0.83: FB Login for Business callback params.
+    error?: string;
+    connected?: string;
+    connection_id?: string;
+  }>;
 }
 
 /**
@@ -52,10 +60,14 @@ interface Props {
  */
 export default async function SettingsConnectionsPage({ searchParams }: Props) {
   const { userId } = await requireOnboardingComplete();
-  const { tab: tabParam, oauth_error: oauthError } = await searchParams;
+  const { tab: tabParam, oauth_error: oauthError, error: fbLoginError } = await searchParams;
   const tab: Tab = (VALID_TABS as readonly string[]).includes(tabParam ?? '')
     ? (tabParam as Tab)
     : 'providers';
+  // Polish-31.0.83: unify FB Login for Business `error` query param
+  // with the legacy `oauth_error`. Either lands in the same inline
+  // banner on the token form.
+  const combinedOauthError = oauthError ?? fbLoginError ?? null;
 
   return (
     <AppShell crumbs={[{ label: 'Settings' }, { label: 'Connections' }]} contentClass="max-w-3xl">
@@ -74,7 +86,7 @@ export default async function SettingsConnectionsPage({ searchParams }: Props) {
       {tab === 'meta' && (
         <>
           <BetaBanner />
-          <MetaTab userId={userId} oauthError={oauthError ?? null} />
+          <MetaTab userId={userId} oauthError={combinedOauthError} />
         </>
       )}
       {tab === 'telegram' && <TelegramTab userId={userId} />}

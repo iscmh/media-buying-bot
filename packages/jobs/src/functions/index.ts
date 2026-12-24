@@ -1,6 +1,9 @@
 import { analyzeConcept } from './analyze-concept';
 import { dailySummaryGenerator } from './daily-summary-generator';
 import { manualDailySummary } from './manual-daily-summary';
+// Polish-31.0.83: Meta Platform Data deletion worker, triggered by the
+// /api/meta/data-deletion webhook.
+import { metaDataDeletion } from './meta-data-deletion';
 import { generateStaticImageVariants } from './generate-static-image-variants';
 import { generateStaticOpenaiImageVariants } from './generate-static-openai-image-variants';
 import { generateStaticVariants } from './generate-static-variants';
@@ -70,4 +73,6 @@ export const functions = [
   cleanupErrorLog,
   dailyTelegramSummary,
   weeklyTelegramRollup,
+  // Polish-31.0.83: Meta Platform Data deletion worker.
+  metaDataDeletion,
 ];

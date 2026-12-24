@@ -24,7 +24,7 @@ export default function ApiDocsPage() {
       </p>
 
       <Section title="Base URL">
-        <Code>https://ads-bot-ten.vercel.app/api/v1</Code>
+        <Code>https://app.ads-bot.com/api/v1</Code>
       </Section>
 
       <Section title="Authentication">
@@ -157,26 +157,26 @@ export default function ApiDocsPage() {
 
       <Section title="Quick example (curl)">
         <Code>{`# 1. Upload a concept from a URL
-curl https://ads-bot-ten.vercel.app/api/v1/concepts \\
+curl https://app.ads-bot.com/api/v1/concepts \\
   -H "Authorization: Bearer $ADS_BOT_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{"source_url":"https://example.com/creative.mp4","content_type":"ugc"}'
 
 # 2. Fire a generation
-curl https://ads-bot-ten.vercel.app/api/v1/generations \\
+curl https://app.ads-bot.com/api/v1/generations \\
   -H "Authorization: Bearer $ADS_BOT_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{"concept_id":"<from-step-1>","variants":5,"mode":"live"}'
 
 # 3. Poll status
-curl https://ads-bot-ten.vercel.app/api/v1/generations/<id> \\
+curl https://app.ads-bot.com/api/v1/generations/<id> \\
   -H "Authorization: Bearer $ADS_BOT_KEY"
 
 # 4. Approve variants + launch to Meta
-curl -X POST https://ads-bot-ten.vercel.app/api/v1/generations/<id>/variants/<vid>/approve \\
+curl -X POST https://app.ads-bot.com/api/v1/generations/<id>/variants/<vid>/approve \\
   -H "Authorization: Bearer $ADS_BOT_KEY"
 
-curl -X POST https://ads-bot-ten.vercel.app/api/v1/launches \\
+curl -X POST https://app.ads-bot.com/api/v1/launches \\
   -H "Authorization: Bearer $ADS_BOT_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{"generation_id":"<id>","mode":"live","page_id":"...","offer_url":"https://..."}'`}</Code>
@@ -184,7 +184,7 @@ curl -X POST https://ads-bot-ten.vercel.app/api/v1/launches \\
 
       <Section title="Quick example (JS)">
         <Code>{`const API_KEY = process.env.ADS_BOT_KEY;
-const BASE = 'https://ads-bot-ten.vercel.app/api/v1';
+const BASE = 'https://app.ads-bot.com/api/v1';
 
 async function call(path, init = {}) {
   const res = await fetch(BASE + path, {

@@ -91,8 +91,57 @@ export const metaConnections = pgTable('meta_connections', {
   // Soft delete.
   deletedAt: timestamp('deleted_at', { withTimezone: true }),
 
+  // Polish-31.0.83: FB Login for Business — BISU token bookkeeping.
+  // client_business_id: the business the BISU token is scoped to.
+  // system_user_id: the Meta system_user id (used by deauthorize webhook
+  // lookup — Meta's payload carries the user id that revoked).
+  // scopes_json: array of granted scopes captured at connect time
+  // (e.g. ["ads_management","ads_read","business_management"]).
+  // ad_accounts_json: array of ad-account summaries from /me/adaccounts
+  // with tasks[] so the UI can render ADVERTISE / ANALYZE badges.
+  // revoked_at / revoke_reason: set by /api/meta/deauthorize,
+  // /api/meta/disconnect, or auto-revoke on OAuthException.
+  // last_valid_at: bumped by callMeta on every successful Graph call.
+  clientBusinessId: text('client_business_id'),
+  systemUserId: text('system_user_id'),
+  scopesJson: jsonb('scopes_json').$type<string[]>(),
+  adAccountsJson: jsonb('ad_accounts_json').$type<
+    Array<{
+      id: string;
+      name: string;
+      account_status?: number;
+      currency?: string;
+      timezone_name?: string;
+      business?: { id?: string; name?: string } | null;
+      tasks?: string[];
+    }>
+  >(),
+  revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  revokeReason: text('revoke_reason'),
+  lastValidAt: timestamp('last_valid_at', { withTimezone: true }),
+
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * Polish-31.0.83: short-lived CSRF state storage for the
+ * /api/meta/connect → /api/meta/callback round-trip. Entry is
+ * inserted when a user clicks Connect, consumed (DELETEd) on
+ * callback, and swept via meta_oauth_pending_states_cleanup() for
+ * any entries older than 10 min that never completed.
+ *
+ * The same state is also mirrored into a __Host-prefixed cookie,
+ * verified against this row in the callback — DB + cookie must both
+ * match or the callback aborts. Row-first, cookie-also.
+ */
+export const metaOauthPendingStates = pgTable('meta_oauth_pending_states', {
+  state: text('state').primaryKey(),
+  userId: uuid('user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  tenantId: uuid('tenant_id'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
 export const telegramConnections = pgTable('telegram_connections', {

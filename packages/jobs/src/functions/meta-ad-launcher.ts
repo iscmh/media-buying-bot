@@ -1,4 +1,4 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import {
   createAd,
   createAdCreative,
@@ -111,14 +111,22 @@ export const metaAdLauncher = inngest.createFunction(
           })
         : null;
 
+      // Polish-31.0.83: token resolution order —
+      //   1. non-revoked FB Login for Business BISU on meta_connections
+      //   2. manual-paste fallback (same row, different connection_method)
+      // Both live on the same table; revokedAt=NULL selects active rows
+      // regardless of method so the operator can mix if they ever need to.
       const metaConn = await db.query.metaConnections.findFirst({
         where: and(
           eq(schema.metaConnections.userId, userId),
           eq(schema.metaConnections.status, 'active'),
+          isNull(schema.metaConnections.deletedAt),
+          isNull(schema.metaConnections.revokedAt),
         ),
         columns: {
           adAccountIds: true,
           accessTokenEncrypted: true,
+          connectionMethod: true,
           // Polish-3.5: per-account currency + min-budget override drive
           // USD→minor-units conversion inside createAdSet.
           accountCurrency: true,
@@ -134,6 +142,27 @@ export const metaAdLauncher = inngest.createFunction(
       let effectiveAdAccountId = adAccountId;
       if (effective === 'live') {
         if (!adAccountId) {
+          // Polish-31.0.83: if there's no active connection, check
+          // whether the last one was auto-revoked by callMeta on an
+          // OAuthException and, if so, send a one-time Telegram
+          // nudge so the operator knows to reconnect.
+          const lastRevoked = await db.query.metaConnections.findFirst({
+            where: and(
+              eq(schema.metaConnections.userId, userId),
+              eq(schema.metaConnections.revokeReason, 'invalid_token'),
+            ),
+            columns: { id: true },
+          });
+          if (lastRevoked) {
+            await inngest.send({
+              name: 'telegram/notify.requested',
+              data: {
+                userId,
+                message:
+                  'Your Meta connection needs to be re-authorized. Reconnect in Ads Bot → Settings → Connections → Meta.',
+              },
+            });
+          }
           return { ok: false as const, error: 'No active Meta connection / ad account' };
         }
         if (!metaConn?.accessTokenEncrypted) {

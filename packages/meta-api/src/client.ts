@@ -1,9 +1,15 @@
+import { createHmac } from 'node:crypto';
+import { and, eq, isNull } from 'drizzle-orm';
 import {
   checkSpendSafety,
+  getDb,
+  logAuditEvent,
   logMetaApiCall,
   recordRateLimitHit,
   reserveRateLimitSlot,
+  schema,
 } from '@mbb/db';
+import { metaGraphApiVersion } from '@mbb/shared';
 import { isRateLimitError } from './errors';
 
 /**
@@ -112,7 +118,20 @@ export async function callMeta(input: MetaCallInput): Promise<MetaCallResult> {
   // surface the parsed body so the caller can decide whether to retry
   // (5xx → yes via Inngest retry) or write a launched_ads
   // rejected_by_meta row (4xx).
-  const url = `https://graph.facebook.com/${META_API_VERSION}${input.endpoint}`;
+  // Polish-31.0.83: appsecret_proof is mandatory for production apps.
+  // HMAC-SHA256(accessToken, META_APP_SECRET), hex-encoded, as a query
+  // param. Guards against a leaked user token being used without the
+  // server secret. We append it to the URL (not the body) so it works
+  // for GET, POST, DELETE and multipart uniformly.
+  const apiVersion = META_API_VERSION_OVERRIDE ?? metaGraphApiVersion();
+  const base = `https://graph.facebook.com/${apiVersion}${input.endpoint}`;
+  const parsedUrl = new URL(base);
+  const appSecret = process.env['META_APP_SECRET'];
+  if (appSecret && input.accessToken) {
+    const proof = createHmac('sha256', appSecret).update(input.accessToken).digest('hex');
+    parsedUrl.searchParams.set('appsecret_proof', proof);
+  }
+  const url = parsedUrl.toString();
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), META_TIMEOUT_MS);
 
@@ -160,6 +179,15 @@ export async function callMeta(input: MetaCallInput): Promise<MetaCallResult> {
       await recordRateLimitHit({ userId: input.userId, errorCode: metaErrorCode! });
     }
 
+    // Polish-31.0.83: on OAuthException / expired-token codes (190,
+    // 102, 463, 467), auto-revoke the local connection. This runs
+    // once per failure; the launcher's dispatcher reads revoked_at on
+    // the next pass and surfaces "reconnect Meta" without silently
+    // retrying against a dead token.
+    if (status >= 400 && status < 500 && isInvalidTokenError(metaErrorCode)) {
+      await markMetaConnectionInvalid(input.userId, metaErrorCode ?? null);
+    }
+
     await logMetaApiCall({
       userId: input.userId,
       endpoint: input.endpoint,
@@ -172,6 +200,12 @@ export async function callMeta(input: MetaCallInput): Promise<MetaCallResult> {
       latencyMs: Date.now() - t0,
       dryRun: false,
     });
+
+    // Polish-31.0.83: bump last_valid_at so operators have a "token
+    // was good as of X" cue in the Settings UI.
+    if (status >= 200 && status < 300) {
+      await bumpMetaConnectionValid(input.userId);
+    }
 
     return { status, body, dryRun: false, latencyMs: Date.now() - t0 };
   } catch (err) {
@@ -199,7 +233,13 @@ export async function callMeta(input: MetaCallInput): Promise<MetaCallResult> {
   }
 }
 
-const META_API_VERSION = 'v21.0';
+/**
+ * Polish-31.0.83: default Graph API version now lives in @mbb/shared
+ * (META_GRAPH_API_VERSION_DEFAULT). This constant is kept only as an
+ * optional override hook for local emergencies — the active version
+ * each call uses is resolved via metaGraphApiVersion().
+ */
+const META_API_VERSION_OVERRIDE: string | null = null;
 const META_TIMEOUT_MS = 30_000;
 
 function extractMetaErrorCode(body: unknown): number | undefined {
@@ -272,5 +312,73 @@ export async function handleMetaErrorResponse(
 ): Promise<void> {
   if (isRateLimitError(metaErrorCode)) {
     await recordRateLimitHit({ userId, errorCode: metaErrorCode! });
+  }
+  if (isInvalidTokenError(metaErrorCode)) {
+    await markMetaConnectionInvalid(userId, metaErrorCode ?? null);
+  }
+}
+
+/**
+ * Polish-31.0.83: Meta's OAuthException family. 190 is the generic
+ * "invalid or expired token" bucket; 102/463/467 are session-expired
+ * variants. Any of these means the token can't be reused — revoke the
+ * local row and let the operator reconnect.
+ */
+export function isInvalidTokenError(errorCode: number | undefined): boolean {
+  return errorCode === 190 || errorCode === 102 || errorCode === 463 || errorCode === 467;
+}
+
+async function markMetaConnectionInvalid(userId: string, errorCode: number | null): Promise<void> {
+  try {
+    const db = getDb();
+    const now = new Date();
+    const result = await db
+      .update(schema.metaConnections)
+      .set({
+        revokedAt: now,
+        revokeReason: 'invalid_token',
+        status: 'error',
+      })
+      .where(
+        and(
+          eq(schema.metaConnections.userId, userId),
+          isNull(schema.metaConnections.deletedAt),
+          isNull(schema.metaConnections.revokedAt),
+        ),
+      )
+      .returning({ id: schema.metaConnections.id });
+    if (result.length > 0) {
+      await logAuditEvent({
+        userId,
+        eventType: 'meta_connection_revoked',
+        eventData: {
+          source: 'invalid_token_auto_revoke',
+          meta_error_code: errorCode,
+          connection_id: result[0]?.id ?? null,
+        },
+      });
+    }
+  } catch {
+    // Non-fatal — failing to auto-revoke doesn't fail the launcher
+    // call; the operator will hit the same error next time and the
+    // Settings UI will still show the last_verified_at drift.
+  }
+}
+
+async function bumpMetaConnectionValid(userId: string): Promise<void> {
+  try {
+    const db = getDb();
+    await db
+      .update(schema.metaConnections)
+      .set({ lastValidAt: new Date() })
+      .where(
+        and(
+          eq(schema.metaConnections.userId, userId),
+          isNull(schema.metaConnections.deletedAt),
+          isNull(schema.metaConnections.revokedAt),
+        ),
+      );
+  } catch {
+    // Non-fatal — this is a diagnostic bump only.
   }
 }

@@ -143,4 +143,13 @@ export type Events = {
   };
   'token/expiry_check.scheduled': { data: Record<string, never> };
   'suspicious_activity/check.scheduled': { data: { userId: string } };
+  // Polish-31.0.83: Meta Platform Data deletion request.
+  'meta/data-deletion.requested': {
+    data: {
+      /** Meta's app-scoped user id from the signed_request payload. */
+      metaUserId: string;
+      /** Hex confirmation code echoed back to Meta + stored for audit. */
+      confirmationCode: string;
+    };
+  };
 };

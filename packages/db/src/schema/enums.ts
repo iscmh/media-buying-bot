@@ -2,7 +2,20 @@ import { pgEnum } from 'drizzle-orm/pg-core';
 
 export const userRoleEnum = pgEnum('user_role', ['user', 'admin']);
 
-export const connectionMethodEnum = pgEnum('connection_method', ['byok', 'oauth']);
+export const connectionMethodEnum = pgEnum('connection_method', [
+  'byok',
+  'oauth',
+  // Polish-31.0.83: FB Login for Business — config_id-driven OAuth.
+  // Returns a non-expiring Business Integration System User (BISU) token.
+  'fb_login_business',
+  // Polish-31.0.83: operator pasted a System User token from Business
+  // Manager → Users → System Users. Distinct from the OAuth paths so
+  // audit log can filter by onboarding path.
+  'manual_system_user_token',
+  // Polish-31.0.83: legacy GraphAPI Explorer / personal USER token
+  // paste. Kept as fallback; retained for existing rows.
+  'manual_user_token',
+]);
 
 export const connectionStatusEnum = pgEnum('connection_status', [
   'pending',

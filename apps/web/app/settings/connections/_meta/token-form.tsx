@@ -17,10 +17,14 @@ function VerifyButton() {
 }
 
 /**
- * Polish-28.4.9 Commit 107: Meta OAuth entry-point button. Rendered
- * only when META_APP_ID + META_APP_SECRET are configured on the deploy
- * (the `oauthEnabled` prop). Points at /api/auth/meta/start which
- * handles the CSRF cookie + redirect to Meta's OAuth consent screen.
+ * Polish-31.0.83: FB Login for Business is now the primary connect
+ * path. The CTA posts the user through /api/meta/connect which routes
+ * them to Meta's config_id-driven OAuth dialog and returns a
+ * non-expiring BISU token. The legacy /api/auth/meta/start one-click
+ * path is kept as an advanced fallback.
+ *
+ * `oauthEnabled` gates on META_APP_ID + META_APP_SECRET. When those
+ * aren't set the paste-token path is the only working route.
  */
 interface MetaTokenPasteFormProps {
   oauthEnabled?: boolean;
@@ -85,42 +89,51 @@ export function MetaTokenPasteForm({
         </section>
       )}
 
-      {/* Polish-28.4.9 Commit 107: primary path is now Log in with Meta.
-          Hidden when META_APP_ID/SECRET are not configured on the deploy. */}
-      {oauthEnabled ? (
+      {/* Polish-31.0.83: primary path is Connect with Facebook (FB
+          Login for Business). The config_id on the server chooses
+          scopes + ad-account tasks + token type (non-expiring BISU).
+          The legacy one-click Log in with Meta still exists at
+          /api/auth/meta/start and is surfaced as a secondary option
+          below. */}
+      {oauthEnabled && (
         <section className="bg-card mb-6 space-y-3 rounded-lg border p-6 text-sm leading-relaxed">
-          <h2 className="text-base font-semibold">Recommended: Log in with Meta</h2>
+          <h2 className="text-base font-semibold">Connect with Facebook</h2>
           <p className="text-fg-muted">
-            One-click OAuth. Meta shows you the consent screen; approve the requested permissions;
-            we get a scoped token and store it encrypted. No fraud alarm, no manual token
-            generation.
-          </p>
-          <p className="text-fg-muted text-xs">
-            While the Meta App is in Development mode, only pre-added Testers can log in. Ask the
-            operator to add your Facebook profile as a Tester at
-            developers.facebook.com/apps/&lt;app id&gt;/roles/roles/ before clicking below. After
-            Meta App Review approval, any user can log in here.
+            Click below to grant Ads Bot access to your Business Manager and ad accounts. Meta shows
+            the standard consent screen; we receive a non-expiring Business Integration System User
+            token and store it encrypted.
           </p>
           <a
-            href="/api/auth/meta/start"
-            className="inline-flex h-11 items-center justify-center rounded-md bg-[#1877f2] px-5 text-sm font-semibold text-white hover:bg-[#166fe0]"
+            href="/api/meta/connect"
+            className="inline-flex h-11 items-center justify-center rounded-md bg-[#1877F2] px-5 text-sm font-semibold text-white shadow-sm hover:bg-[#166fe0]"
           >
-            Log in with Meta
+            Connect with Facebook
           </a>
+          <p className="text-fg-subtle text-xs">
+            You can revoke this connection at any time from{' '}
+            <a
+              href="https://business.facebook.com/settings/system-users/"
+              target="_blank"
+              rel="noreferrer"
+              className="underline"
+            >
+              Meta Business Settings → System Users
+            </a>
+            .
+          </p>
         </section>
-      ) : (
+      )}
+      {!oauthEnabled && (
         <section
           className="border-[color:var(--accent-warning)]/40 bg-[color:var(--accent-warning)]/5 mb-6 rounded-md border p-4 text-sm leading-relaxed"
           role="note"
         >
-          <p className="text-fg font-semibold">
-            One-click &quot;Log in with Meta&quot; is disabled on this deploy
-          </p>
+          <p className="text-fg font-semibold">Connect with Facebook is disabled on this deploy</p>
           <p className="text-fg-muted mt-2">
-            To enable it, the operator sets <code className="font-mono">META_APP_ID</code> and{' '}
-            <code className="font-mono">META_APP_SECRET</code> on the Vercel env (from a
-            Business-type app at developers.facebook.com/apps → Settings → Basic). Until then, use
-            one of the token-paste paths below.
+            The operator needs to set <code className="font-mono">META_APP_ID</code>,{' '}
+            <code className="font-mono">META_APP_SECRET</code>, and{' '}
+            <code className="font-mono">META_CONFIG_ID</code> on the Vercel env. Until then, use one
+            of the token-paste paths below.
           </p>
         </section>
       )}
