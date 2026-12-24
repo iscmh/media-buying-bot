@@ -15,6 +15,7 @@ import {
 import { apiError, apiOk } from '@/lib/api-envelope';
 import { parseJsonBody, withApi } from '@/lib/api-auth';
 import { sendMetaLaunchEvent } from '@/lib/inngest/send';
+import { resolveActiveMetaConnectionId } from '@/lib/meta/active-connection';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -86,13 +87,17 @@ export const POST = withApi('launches.create', async (req, ctx) => {
   }
 
   if (body.mode === 'live' && body.page_id) {
-    const conn = await db.query.metaConnections.findFirst({
-      where: and(
-        eq(schema.metaConnections.userId, ctx.userId),
-        eq(schema.metaConnections.status, 'active'),
-      ),
-      columns: { pages: true, accountCurrency: true, minDailyBudgetMinor: true },
-    });
+    // Polish-31.0.91: resolve the active connection via the shared
+    // resolver to prefer OAuth rows over stale BYOK siblings. Same
+    // bug as Polish-31.0.90 — a plain userId+status='active' lookup
+    // could land on a BYOK row with an empty pages jsonb.
+    const active = await resolveActiveMetaConnectionId(ctx.userId);
+    const conn = active
+      ? await db.query.metaConnections.findFirst({
+          where: eq(schema.metaConnections.id, active.id),
+          columns: { pages: true, accountCurrency: true, minDailyBudgetMinor: true },
+        })
+      : null;
     const pages = (conn?.pages ?? []) as Array<{ id: string; tasks?: string[] }>;
     if (pages.length === 0) {
       return apiError('forbidden', 'No Facebook Pages on your Meta connection. Reconnect Meta.');

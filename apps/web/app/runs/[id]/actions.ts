@@ -19,6 +19,7 @@ import {
 } from '@mbb/shared';
 import { auditMetaFromHeaders } from '@/lib/audit/request-meta';
 import { sendMetaLaunchEvent } from '@/lib/inngest/send';
+import { resolveActiveMetaConnectionId } from '@/lib/meta/active-connection';
 import { getSupabaseServerClient } from '@/lib/supabase/server';
 import { withErrorLogging } from '@/lib/with-error-logging';
 
@@ -202,11 +203,18 @@ export async function refreshMetaPagesAction(): Promise<{
 }> {
   const user = await requireUser();
   const db = getDb();
+  // Polish-31.0.91: resolve the actively-usable connection row before
+  // reading the token. A user can have stale BYOK rows left over from
+  // earlier pastes alongside the fresh OAuth row — both are
+  // status='active', and a plain findFirst can land on either. Prefer
+  // the OAuth row (fb_login_user_oauth / fb_login_business) so refresh
+  // and launch use the same row.
+  const active = await resolveActiveMetaConnectionId(user.id);
+  if (!active) {
+    return { ok: false, pages: [], errorMessage: 'No active Meta connection.' };
+  }
   const metaConn = await db.query.metaConnections.findFirst({
-    where: and(
-      eq(schema.metaConnections.userId, user.id),
-      eq(schema.metaConnections.status, 'active'),
-    ),
+    where: eq(schema.metaConnections.id, active.id),
     columns: { accessTokenEncrypted: true, connectionMethod: true },
   });
   if (!metaConn?.accessTokenEncrypted) {
@@ -224,10 +232,14 @@ export async function refreshMetaPagesAction(): Promise<{
   }
   // Polish-31.0.84: forward connection_method so callMeta can scope
   // appsecret_proof to our BISU tokens.
+  // Polish-31.0.91: forward connectionId so fetchUserPages mirrors the
+  // discovered pages into meta_connections.pages on THIS row —
+  // keeping the launch validator in sync with the UI cache.
   const result = await fetchUserPages({
     userId: user.id,
     accessToken,
     connectionMethod: metaConn.connectionMethod ?? null,
+    connectionId: active.id,
   });
   return {
     ok: result.ok,
@@ -360,13 +372,18 @@ async function launchApprovedActionImpl(input: LaunchApprovedInput): Promise<Lau
   // user revoked admin) BEFORE the launch hits Meta with a generic
   // "Invalid parameter".
   if (mode === 'live' && input.pageId) {
-    const conn = await db.query.metaConnections.findFirst({
-      where: and(
-        eq(schema.metaConnections.userId, user.id),
-        eq(schema.metaConnections.status, 'active'),
-      ),
-      columns: { pages: true, accountCurrency: true, minDailyBudgetMinor: true },
-    });
+    // Polish-31.0.91: resolve the active connection via the shared
+    // resolver (prefers OAuth rows over stale BYOK siblings). Without
+    // this, a user with leftover active BYOK rows plus a fresh
+    // fb_login_user_oauth row could land on the wrong row and hit
+    // "No Facebook Pages" even though the OAuth row has 3 pages.
+    const active = await resolveActiveMetaConnectionId(user.id);
+    const conn = active
+      ? await db.query.metaConnections.findFirst({
+          where: eq(schema.metaConnections.id, active.id),
+          columns: { pages: true, accountCurrency: true, minDailyBudgetMinor: true },
+        })
+      : null;
     const pages = (conn?.pages ?? []) as Array<{ id: string; tasks?: string[] }>;
     if (pages.length === 0) {
       return {
