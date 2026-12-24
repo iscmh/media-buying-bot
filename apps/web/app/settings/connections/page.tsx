@@ -186,7 +186,11 @@ async function MetaTab({ userId, oauthError }: { userId: string; oauthError?: st
     !conn.businessManagerId || !Array.isArray(conn.adAccountIds) || conn.adAccountIds.length === 0;
   const needsSelection = conn.status === 'pending' || (conn.status === 'active' && missingMetadata);
   if (needsSelection) {
-    const resources = await listMetaResources(userId);
+    // Polish-31.0.85: listMetaResources derives the caller id from the
+    // session itself (Issue 3). The userId from requireOnboardingComplete
+    // above is unused here but kept in scope for the server-only reads
+    // below (metaConnections lookup, etc).
+    const resources = await listMetaResources();
     if ('error' in resources) {
       return (
         <div className="border-[color:var(--accent-negative)]/50 bg-[color:var(--accent-negative)]/5 space-y-2 rounded-md border p-4 text-sm">

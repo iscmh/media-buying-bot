@@ -84,7 +84,7 @@ export default async function GenerateRequestPage({ params }: Props) {
     where: eq(schema.userSettings.userId, userId),
     columns: { liveGenerationAcknowledgedAt: true },
   });
-  const connectedProviders = await loadConnectedProviders(userId);
+  const connectedProviders = await loadConnectedProviders();
 
   return (
     <AppShell

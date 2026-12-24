@@ -1,5 +1,12 @@
 -- Polish-31.0.83: FB Login for Business support.
 --
+-- Polish-31.0.85 revision: preserved `is_admin()` branch on
+-- meta_connections_select_own to match production. If applied on a
+-- fresh DB that has no is_admin() function, see migration 0001 for the
+-- function definition — a precheck DO block below errors cleanly if
+-- it's missing, so this migration cannot silently install a broken
+-- policy.
+--
 -- Adds:
 --   1. meta_oauth_pending_states — short-lived (10 min TTL) per-user CSRF
 --      state storage for the OAuth round-trip. State is also mirrored to
@@ -14,6 +21,20 @@
 --
 -- Historical meta_connections rows are preserved — all new columns are
 -- nullable and the enum additions never rewrite existing values.
+
+-- Polish-31.0.85 precheck: refuse to run if is_admin() is missing, so
+-- a fresh DB that has not yet installed the admin helper cannot end
+-- up with a broken RLS policy.
+do $$
+begin
+  if not exists (
+    select 1 from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where p.proname = 'is_admin' and n.nspname IN ('public', 'pg_catalog')
+  ) then
+    raise exception 'Migration 0048 requires an is_admin() function. Please apply the migration that defines it before running this one.';
+  end if;
+end $$;
 
 -- ------------------------------------------------------------
 -- 1. meta_oauth_pending_states
@@ -109,11 +130,15 @@ create index if not exists meta_connections_client_business_id_idx
 -- ------------------------------------------------------------
 alter table meta_connections enable row level security;
 
+-- Polish-31.0.85: preserve the admin branch so operators retain
+-- cross-tenant read access via is_admin(). Production was running
+-- `USING ((user_id = auth.uid()) OR is_admin())` before this
+-- migration; dropping the admin clause would have silently narrowed it.
 drop policy if exists meta_connections_select_own on meta_connections;
 create policy meta_connections_select_own
   on meta_connections
   for select
-  using (user_id = auth.uid());
+  using ((user_id = auth.uid()) OR is_admin());
 
 -- ------------------------------------------------------------
 -- 4. Cleanup helper — read sites call this inline to prune

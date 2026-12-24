@@ -4,6 +4,9 @@ import { manualDailySummary } from './manual-daily-summary';
 // Polish-31.0.83: Meta Platform Data deletion worker, triggered by the
 // /api/meta/data-deletion webhook.
 import { metaDataDeletion } from './meta-data-deletion';
+// Polish-31.0.85 (Issue 6): nightly retry for failed deletion-webhook
+// enqueues.
+import { metaDeletionRetry } from './meta-deletion-retry';
 import { generateStaticImageVariants } from './generate-static-image-variants';
 import { generateStaticOpenaiImageVariants } from './generate-static-openai-image-variants';
 import { generateStaticVariants } from './generate-static-variants';
@@ -75,4 +78,6 @@ export const functions = [
   weeklyTelegramRollup,
   // Polish-31.0.83: Meta Platform Data deletion worker.
   metaDataDeletion,
+  // Polish-31.0.85: retry cron for failed deletion-webhook enqueues.
+  metaDeletionRetry,
 ];

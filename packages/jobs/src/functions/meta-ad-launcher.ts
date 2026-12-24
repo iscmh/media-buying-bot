@@ -32,6 +32,17 @@ import { logInngestFailure } from '../error-hook';
 import { sendTelegramAlert } from '../telegram-notify';
 
 /**
+ * Polish-31.0.85 SECURITY NOTE (Issue 1): any Inngest runs persisted
+ * BEFORE Polish-31.0.85 may contain plaintext access tokens inside
+ * their step.run output history (step name 'load-context'). This file
+ * no longer returns `accessToken` from any step.run — tokens are
+ * fetched + decrypted INSIDE the step that uses them, kept in a local
+ * variable, used, and dropped out of scope. Only non-sensitive
+ * identifiers (connectionId, connectionMethod, meta object ids) leave
+ * the step closure. Operator action: see the Polish-31.0.85 rotation
+ * playbook for how to invalidate any BISU tokens that may be in
+ * Inngest's historical event storage from pre-0.85 runs.
+ *
  * Phase 4a → 4b: take approved generated_creatives for a generation_job
  * and push them to Meta as PAUSED ads. Mode precedence:
  *
@@ -59,6 +70,33 @@ import { sendTelegramAlert } from '../telegram-notify';
  */
 
 const CONCURRENCY = 3;
+
+/**
+ * Polish-31.0.85 (Issue 1): fetch + decrypt a Meta access token for
+ * use INSIDE a step.run closure. Never return the result out of the
+ * closure. Returns an empty string for the mock path (callers already
+ * no-op through callMeta when BOT_DRY_RUN=true).
+ */
+async function loadConnectionToken(
+  connectionId: string | null,
+): Promise<{ accessToken: string; connectionMethod: string | null } | null> {
+  if (!connectionId) return { accessToken: '', connectionMethod: null };
+  const db = getDb();
+  const conn = await db.query.metaConnections.findFirst({
+    where: eq(schema.metaConnections.id, connectionId),
+    columns: {
+      accessTokenEncrypted: true,
+      connectionMethod: true,
+      revokedAt: true,
+      deletedAt: true,
+    },
+  });
+  if (!conn || conn.revokedAt || conn.deletedAt) return null;
+  if (!conn.accessTokenEncrypted)
+    return { accessToken: '', connectionMethod: conn.connectionMethod };
+  const accessToken = await decryptSecret(conn.accessTokenEncrypted);
+  return { accessToken, connectionMethod: conn.connectionMethod };
+}
 
 export const metaAdLauncher = inngest.createFunction(
   {
@@ -124,6 +162,7 @@ export const metaAdLauncher = inngest.createFunction(
           isNull(schema.metaConnections.revokedAt),
         ),
         columns: {
+          id: true,
           adAccountIds: true,
           accessTokenEncrypted: true,
           connectionMethod: true,
@@ -135,10 +174,11 @@ export const metaAdLauncher = inngest.createFunction(
       });
       const adAccountId = metaConn?.adAccountIds?.[0];
 
-      // For live mode we need the access token AND a real ad account.
-      // For mock mode the placeholder is fine — keeps the audit trail
-      // populated in dev.
-      let accessToken = '';
+      // Polish-31.0.85 (Issue 1): we no longer return the decrypted
+      // access token from this step. Validate presence here (so live
+      // mode fails loud when the token is missing / unrecoverable),
+      // then let subsequent steps re-fetch + re-decrypt.
+      let hasValidToken = false;
       let effectiveAdAccountId = adAccountId;
       if (effective === 'live') {
         if (!adAccountId) {
@@ -168,8 +208,12 @@ export const metaAdLauncher = inngest.createFunction(
         if (!metaConn?.accessTokenEncrypted) {
           return { ok: false as const, error: 'Meta access token not stored — reconnect Meta.' };
         }
+        // Prove the stored ciphertext decrypts — don't propagate the
+        // plaintext out of this closure. Subsequent steps re-decrypt
+        // the same row.
         try {
-          accessToken = await decryptSecret(metaConn.accessTokenEncrypted);
+          await decryptSecret(metaConn.accessTokenEncrypted);
+          hasValidToken = true;
         } catch (err) {
           return {
             ok: false as const,
@@ -210,7 +254,10 @@ export const metaAdLauncher = inngest.createFunction(
         offerUrl: event.data.offerUrl ?? concept?.offerUrl ?? 'https://example.com',
         nicheTag: concept?.nicheTag ?? null,
         adAccountId: effectiveAdAccountId,
-        accessToken,
+        // Polish-31.0.85 (Issue 1): NON-SENSITIVE identifier only. The
+        // decrypted token no longer leaves the step closure.
+        connectionId: (metaConn?.id ?? null) as string | null,
+        hasValidToken,
         // Polish-31.0.84: carry connection_method down to every Meta
         // helper so callMeta can decide whether to send appsecret_proof.
         connectionMethod: (metaConn?.connectionMethod ?? null) as string | null,
@@ -335,11 +382,26 @@ export const metaAdLauncher = inngest.createFunction(
       (ctx.optimizationGoal.startsWith('OUTCOME_') ? ctx.optimizationGoal : 'OUTCOME_TRAFFIC');
     const sharedCampaignName =
       ctx.campaignName ?? `MBB ${ctx.nicheTag ?? 'concept'} — job ${shortId(generationJobId)}`;
-    const sharedCampaign = await step.run('create-shared-campaign', async () =>
-      createCampaign({
+    // Polish-31.0.85 (Issue 1): decrypt INSIDE the step so the token
+    // never becomes part of this step's persisted output. The step's
+    // return value is only the MetaCreateResult — Meta object id,
+    // error message, flags. No secrets.
+    const sharedCampaign = await step.run('create-shared-campaign', async () => {
+      const creds = await loadConnectionToken(ctx.connectionId);
+      if (!creds) {
+        return {
+          ok: false,
+          id: '',
+          idKey: 'campaign_id' as const,
+          dryRun: false,
+          callerMode,
+          errorMessage: 'Meta connection revoked before campaign create.',
+        };
+      }
+      return createCampaign({
         userId,
-        accessToken: ctx.accessToken,
-        connectionMethod: ctx.connectionMethod,
+        accessToken: creds.accessToken,
+        connectionMethod: creds.connectionMethod,
         adAccountId: ctx.adAccountId,
         name: sharedCampaignName,
         objective: sharedObjective,
@@ -350,8 +412,8 @@ export const metaAdLauncher = inngest.createFunction(
         campaignDailyBudgetUsd: ctx.campaignDailyBudgetUsd,
         accountCurrency: ctx.accountCurrency ?? undefined,
         minDailyBudgetMinor: ctx.minDailyBudgetMinor ?? undefined,
-      }),
-    );
+      });
+    });
     if (!sharedCampaign.ok) {
       await markJobFailed(
         userId,
@@ -386,14 +448,27 @@ export const metaAdLauncher = inngest.createFunction(
             // Per-variant orphan cleanup now only tracks the ad set —
             // the shared campaign is intentionally kept even if this
             // variant's ad set / creative / ad fails, because sibling
-            // variants may still succeed under the same campaign.
+            // variants may still succeeded under the same campaign.
+            //
+            // Polish-31.0.85 (Issue 1): decrypt once INSIDE this
+            // closure; the local `creds` binding never crosses a
+            // step.run boundary, so the plaintext token cannot land
+            // in Inngest's step output history.
+            const creds = await loadConnectionToken(ctx.connectionId);
+            if (!creds) {
+              return {
+                variantId: variant.id,
+                ok: false as const,
+                error: 'Meta connection revoked before launch.',
+              };
+            }
             let createdAdSetId: string | null = null;
             const campaign = sharedCampaign;
             try {
               const adSet = await createAdSet({
                 userId,
-                accessToken: ctx.accessToken,
-                connectionMethod: ctx.connectionMethod,
+                accessToken: creds.accessToken,
+                connectionMethod: creds.connectionMethod,
                 adAccountId: ctx.adAccountId,
                 campaignId: campaign.id,
                 name: `${baseName} — ad set`,
@@ -452,8 +527,8 @@ export const metaAdLauncher = inngest.createFunction(
                 // the returned hash on link_data.image_hash.
                 const imageUpload = await uploadAdImage({
                   userId,
-                  accessToken: ctx.accessToken,
-                  connectionMethod: ctx.connectionMethod,
+                  accessToken: creds.accessToken,
+                  connectionMethod: creds.connectionMethod,
                   adAccountId: ctx.adAccountId,
                   imageUrl: variant.fileUrl,
                   mode: callerMode,
@@ -476,8 +551,8 @@ export const metaAdLauncher = inngest.createFunction(
                 // at the end of the launcher already covers the user.
                 const videoUpload = await uploadAdVideo({
                   userId,
-                  accessToken: ctx.accessToken,
-                  connectionMethod: ctx.connectionMethod,
+                  accessToken: creds.accessToken,
+                  connectionMethod: creds.connectionMethod,
                   adAccountId: ctx.adAccountId,
                   videoUrl: variant.fileUrl,
                   mode: callerMode,
@@ -502,8 +577,8 @@ export const metaAdLauncher = inngest.createFunction(
                 } else {
                   const ready = await pollMetaVideoReady({
                     userId,
-                    accessToken: ctx.accessToken,
-                    connectionMethod: ctx.connectionMethod,
+                    accessToken: creds.accessToken,
+                    connectionMethod: creds.connectionMethod,
                     videoId: videoUpload.videoId,
                   });
                   if (!ready.ok) {
@@ -513,8 +588,8 @@ export const metaAdLauncher = inngest.createFunction(
                   }
                   const thumb = await fetchMetaVideoThumbnail({
                     userId,
-                    accessToken: ctx.accessToken,
-                    connectionMethod: ctx.connectionMethod,
+                    accessToken: creds.accessToken,
+                    connectionMethod: creds.connectionMethod,
                     videoId: videoUpload.videoId,
                   });
                   if (!thumb.ok || !thumb.thumbnailUrl) {
@@ -532,8 +607,8 @@ export const metaAdLauncher = inngest.createFunction(
 
               const creative = await createAdCreative({
                 userId,
-                accessToken: ctx.accessToken,
-                connectionMethod: ctx.connectionMethod,
+                accessToken: creds.accessToken,
+                connectionMethod: creds.connectionMethod,
                 adAccountId: ctx.adAccountId,
                 name: `${baseName} — creative`,
                 media: creativeMedia,
@@ -556,8 +631,8 @@ export const metaAdLauncher = inngest.createFunction(
 
               const ad = await createAd({
                 userId,
-                accessToken: ctx.accessToken,
-                connectionMethod: ctx.connectionMethod,
+                accessToken: creds.accessToken,
+                connectionMethod: creds.connectionMethod,
                 adAccountId: ctx.adAccountId,
                 adSetId: adSet.id,
                 creativeId: creative.id,
@@ -645,8 +720,8 @@ export const metaAdLauncher = inngest.createFunction(
                 cleanup.attempted = true;
                 const r = await deleteAdSet({
                   userId,
-                  accessToken: ctx.accessToken,
-                  connectionMethod: ctx.connectionMethod,
+                  accessToken: creds.accessToken,
+                  connectionMethod: creds.connectionMethod,
                   objectId: createdAdSetId,
                   mode: callerMode,
                   generationJobId,

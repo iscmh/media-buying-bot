@@ -1,8 +1,44 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { getAdInsights, type AdInsights, type LaunchMode } from '@mbb/meta-api';
 import { assertDailyLaunchBudgetCap, decryptSecret, getDb, logAuditEvent, schema } from '@mbb/db';
 import { evaluatePerformance } from '@mbb/shared';
 import { inngest } from '../client';
+
+/**
+ * Polish-31.0.85 SECURITY NOTE (Issue 1): any Inngest runs persisted
+ * BEFORE Polish-31.0.85 may contain plaintext access tokens inside
+ * their step.run output history (step name 'load-user-<userId>'). This
+ * file no longer returns `accessToken` from any step.run — tokens are
+ * fetched + decrypted INSIDE the step that uses them. Operator action:
+ * see the Polish-31.0.85 rotation playbook for how to invalidate any
+ * BISU tokens that may be in Inngest's historical event storage from
+ * pre-0.85 runs.
+ */
+
+async function loadTokenForUser(
+  userId: string,
+): Promise<{ accessToken: string; connectionMethod: string | null }> {
+  const db = getDb();
+  const metaConn = await db.query.metaConnections.findFirst({
+    where: and(
+      eq(schema.metaConnections.userId, userId),
+      eq(schema.metaConnections.status, 'active'),
+      isNull(schema.metaConnections.revokedAt),
+    ),
+    columns: { accessTokenEncrypted: true, connectionMethod: true },
+  });
+  if (!metaConn?.accessTokenEncrypted) {
+    return { accessToken: '', connectionMethod: metaConn?.connectionMethod ?? null };
+  }
+  try {
+    return {
+      accessToken: await decryptSecret(metaConn.accessTokenEncrypted),
+      connectionMethod: metaConn.connectionMethod ?? null,
+    };
+  } catch {
+    return { accessToken: '', connectionMethod: metaConn.connectionMethod ?? null };
+  }
+}
 
 /**
  * Polish-5: shape an AdInsights into the columns we write on every poll.
@@ -139,30 +175,12 @@ export const pollAdPerformance = inngest.createFunction(
         // Caller reconstructs.
         const pendingAdIdArray: string[] = pending.map((p) => p.launchedAdId);
 
-        // Active Meta connection — required to decrypt the access token
-        // for live mode. dry_run rows don't need it.
-        const metaConn = await db.query.metaConnections.findFirst({
-          where: and(
-            eq(schema.metaConnections.userId, userId),
-            eq(schema.metaConnections.status, 'active'),
-          ),
-          columns: { accessTokenEncrypted: true, connectionMethod: true },
-        });
-
-        let accessToken = '';
-        if (metaConn?.accessTokenEncrypted) {
-          try {
-            accessToken = await decryptSecret(metaConn.accessTokenEncrypted);
-          } catch {
-            // Keep going with empty token — only live polling will fail,
-            // mock rows still loop fine.
-          }
-        }
-        // Polish-31.0.84: forward to getAdInsights so callMeta can
-        // scope appsecret_proof to BISU tokens.
-        const connectionMethod: string | null = metaConn?.connectionMethod ?? null;
-
-        return { settings, ripe, pendingAdIdArray, accessToken, connectionMethod };
+        // Polish-31.0.85 (Issue 1): we NO LONGER decrypt the access
+        // token here — doing so would persist plaintext to Inngest's
+        // step output history. The per-ad step below decrypts fresh
+        // for each call and lets the local binding drop out of scope.
+        // Only non-sensitive identifiers leave this closure.
+        return { settings, ripe, pendingAdIdArray };
       });
 
       if (!ctx) continue;
@@ -188,10 +206,14 @@ export const pollAdPerformance = inngest.createFunction(
                 return { ok: false, reason: 'no meta_ad_id' };
               }
               const mode: LaunchMode = ad.mode === 'live' ? 'live' : 'mock';
+              // Polish-31.0.85 (Issue 1): decrypt the token INSIDE the
+              // step closure. `creds` never leaves this function scope,
+              // so the plaintext cannot land in Inngest's step output.
+              const creds = await loadTokenForUser(userId);
               const insightsResult = await getAdInsights({
                 userId,
-                accessToken: ctx.accessToken,
-                connectionMethod: ctx.connectionMethod,
+                accessToken: creds.accessToken,
+                connectionMethod: creds.connectionMethod,
                 adId: ad.metaAdId,
                 mode,
               });

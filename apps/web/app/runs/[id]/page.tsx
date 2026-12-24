@@ -165,7 +165,7 @@ export default async function JobReviewPage({ params }: Props) {
   // dialog dropdown; empty array → dropdown hidden. Clamp per-ad
   // budget on preset apply too — user might have saved a preset
   // before the platform ceiling dropped.
-  const launchPresets = await loadPresetsForUser(userId);
+  const launchPresets = await loadPresetsForUser();
   const launchSnapshot = {
     acknowledged: !!settings?.launchAcknowledgedAt,
     liveAcknowledged: !!settings?.liveLaunchAcknowledgedAt,

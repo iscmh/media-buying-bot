@@ -20,7 +20,8 @@ export const dynamic = 'force-dynamic';
  */
 export default async function PresetsPage() {
   const { userId } = await requireOnboardingComplete();
-  const presets = await loadPresetsForUser(userId);
+  void userId;
+  const presets = await loadPresetsForUser();
 
   return (
     <AppShell

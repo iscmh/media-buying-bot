@@ -80,13 +80,12 @@ export const metaConnections = pgTable('meta_connections', {
   accountCurrency: text('account_currency'),
   accountTimezone: text('account_timezone'),
   minDailyBudgetMinor: integer('min_daily_budget_minor'),
-  // Page list captured at connect time. {id, name, accessToken, tasks[]}.
-  // Used at launch to validate the picked page id + pull the page-scoped
-  // token without re-hitting /me/accounts.
-  pages:
-    jsonb('pages').$type<
-      Array<{ id: string; name: string; accessToken?: string; tasks?: string[] }>
-    >(),
+  // Polish-31.0.85: page list captured at connect time. Shape now
+  // {id, name, tasks[]} ONLY — page access tokens were previously
+  // persisted in plaintext inside this jsonb, which is a credential-
+  // at-rest leak. Fresh page tokens are fetched on demand via
+  // getPageAccessToken() → /me/accounts.
+  pages: jsonb('pages').$type<Array<{ id: string; name: string; tasks?: string[] }>>(),
 
   // Soft delete.
   deletedAt: timestamp('deleted_at', { withTimezone: true }),
@@ -142,6 +141,27 @@ export const metaOauthPendingStates = pgTable('meta_oauth_pending_states', {
     .references(() => users.id, { onDelete: 'cascade' }),
   tenantId: uuid('tenant_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * Polish-31.0.85: durable tracking for Meta data-deletion webhook
+ * deliveries. Written by /api/meta/data-deletion before the Inngest
+ * enqueue, so a failed send() leaves a row the retry cron can pick up;
+ * read by /data-deletion-status to show the user the real state of
+ * their request (received → enqueued → complete / identity_unresolved).
+ */
+export const metaDeletionRequests = pgTable('meta_deletion_requests', {
+  confirmationCode: text('confirmation_code').primaryKey(),
+  metaUserId: text('meta_user_id').notNull(),
+  signedRequestHash: text('signed_request_hash').notNull(),
+  receivedAt: timestamp('received_at', { withTimezone: true }).notNull().defaultNow(),
+  enqueueStatus: text('enqueue_status').notNull().default('pending'),
+  enqueueAttempts: integer('enqueue_attempts').notNull().default(0),
+  lastAttemptAt: timestamp('last_attempt_at', { withTimezone: true }),
+  completionStatus: text('completion_status'),
+  completedAt: timestamp('completed_at', { withTimezone: true }),
+  rowsDeletedJson: jsonb('rows_deleted_json'),
+  notes: text('notes'),
 });
 
 export const telegramConnections = pgTable('telegram_connections', {

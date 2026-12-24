@@ -1,7 +1,40 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { pauseAd, scaleAdBudget, type LaunchMode } from '@mbb/meta-api';
 import { decryptSecret, getDb, logAuditEvent, schema } from '@mbb/db';
 import { inngest } from '../client';
+
+/**
+ * Polish-31.0.85 SECURITY NOTE (Issue 1): any Inngest runs persisted
+ * BEFORE Polish-31.0.85 may contain plaintext access tokens inside
+ * their step.run output history (step name 'decrypt-token'). This
+ * file no longer returns `accessToken` from any step.run — tokens are
+ * fetched + decrypted INSIDE the step that uses them. Operator action:
+ * see the Polish-31.0.85 rotation playbook.
+ */
+async function loadTokenForUser(
+  userId: string,
+): Promise<{ accessToken: string; connectionMethod: string | null }> {
+  const db = getDb();
+  const metaConn = await db.query.metaConnections.findFirst({
+    where: and(
+      eq(schema.metaConnections.userId, userId),
+      eq(schema.metaConnections.status, 'active'),
+      isNull(schema.metaConnections.revokedAt),
+    ),
+    columns: { accessTokenEncrypted: true, connectionMethod: true },
+  });
+  if (!metaConn?.accessTokenEncrypted) {
+    return { accessToken: '', connectionMethod: metaConn?.connectionMethod ?? null };
+  }
+  try {
+    return {
+      accessToken: await decryptSecret(metaConn.accessTokenEncrypted),
+      connectionMethod: metaConn.connectionMethod ?? null,
+    };
+  } catch {
+    return { accessToken: '', connectionMethod: metaConn.connectionMethod ?? null };
+  }
+}
 
 /**
  * Phase 5: the bot's callback_query handler dispatches
@@ -128,29 +161,11 @@ export const handleApprovalDecision = inngest.createFunction(
     }
 
     // 3. Confirm path — execute on Meta.
-    const conn = await step.run('decrypt-token', async () => {
-      const db = getDb();
-      const metaConn = await db.query.metaConnections.findFirst({
-        where: and(
-          eq(schema.metaConnections.userId, userId),
-          eq(schema.metaConnections.status, 'active'),
-        ),
-        columns: { accessTokenEncrypted: true, connectionMethod: true },
-      });
-      let accessToken = '';
-      if (metaConn?.accessTokenEncrypted) {
-        try {
-          accessToken = await decryptSecret(metaConn.accessTokenEncrypted);
-        } catch {
-          // Empty token only fails the live path — mock still succeeds.
-        }
-      }
-      // Polish-31.0.84: forward to pauseAd / scaleAdBudget so callMeta
-      // only sends appsecret_proof for our BISU tokens.
-      const connectionMethod: string | null = metaConn?.connectionMethod ?? null;
-      return { accessToken, connectionMethod };
-    });
-
+    //
+    // Polish-31.0.85 (Issue 1): we no longer pre-decrypt the token in
+    // its own step.run. Each per-action step below (pause-ad,
+    // scale-ad-budget) decrypts the current ciphertext inside its
+    // closure so plaintext never lands in Inngest's step output.
     const mode: LaunchMode = ad.mode === 'live' ? 'live' : 'mock';
 
     if (approval.actionType === 'kill') {
@@ -168,14 +183,15 @@ export const handleApprovalDecision = inngest.createFunction(
         `[kill-action] dispatching meta pause for ad=${ad.id} meta_ad_id=${ad.metaAdId} mode=${mode}`,
       );
       const result = await step.run('pause-ad', async () => {
-        const r = pauseAd({
+        // Polish-31.0.85 (Issue 1): decrypt INSIDE the step closure.
+        const creds = await loadTokenForUser(userId);
+        return pauseAd({
           userId,
-          accessToken: conn.accessToken,
-          connectionMethod: conn.connectionMethod,
+          accessToken: creds.accessToken,
+          connectionMethod: creds.connectionMethod,
           adId: ad.metaAdId!,
           mode,
         });
-        return r;
       });
       console.log(
         `[kill-action] meta pause response ok=${result.ok} ad=${ad.id}` +
@@ -233,16 +249,18 @@ export const handleApprovalDecision = inngest.createFunction(
       `[scale-action] dispatching meta budget update for ad=${ad.id} ` +
         `adset=${ad.metaAdSetId} from=$${Number(ad.dailyBudgetUsd).toFixed(2)} to=$${proposedBudgetUsd.toFixed(2)} mode=${mode}`,
     );
-    const result = await step.run('scale-ad-budget', async () =>
-      scaleAdBudget({
+    const result = await step.run('scale-ad-budget', async () => {
+      // Polish-31.0.85 (Issue 1): decrypt INSIDE the step closure.
+      const creds = await loadTokenForUser(userId);
+      return scaleAdBudget({
         userId,
-        accessToken: conn.accessToken,
-        connectionMethod: conn.connectionMethod,
+        accessToken: creds.accessToken,
+        connectionMethod: creds.connectionMethod,
         adSetId: ad.metaAdSetId!,
         newDailyBudgetUsd: proposedBudgetUsd,
         mode,
-      }),
-    );
+      });
+    });
     await step.run('persist-scale', async () => {
       const db = getDb();
       await db

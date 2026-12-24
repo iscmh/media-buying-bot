@@ -185,7 +185,12 @@ export async function listAdAccounts(userId: string, token: string): Promise<AdA
 /**
  * Polish-3.5: list the FB Pages the user is admin of. Returns page id,
  * name, page-scoped access token, and the tasks array (used to confirm
- * the user can CREATE_CONTENT). Persisted on meta_connections.pages.
+ * the user can CREATE_CONTENT).
+ *
+ * Polish-31.0.85: the page access token is NEVER persisted to
+ * meta_connections.pages any more; only {id, name, tasks} are stored.
+ * A launch-time call to getPageAccessToken() re-fetches the page-scoped
+ * token in memory and hands it to Meta without touching disk.
  */
 export async function listUserPages(userId: string, token: string): Promise<MetaPageRow[]> {
   const res = await get<{ data: MetaPageRow[] }>(userId, '/me/accounts', token, {
@@ -194,6 +199,24 @@ export async function listUserPages(userId: string, token: string): Promise<Meta
   });
   if (!res.ok) throw new Error(res.message);
   return res.data?.data ?? [];
+}
+
+/**
+ * Polish-31.0.85: fetch a fresh page-scoped access token in memory,
+ * never persist it. Called from the launch path when a page token is
+ * needed to create ad creative or post-as-page.
+ *
+ * Returns undefined when the page is not visible on this user's token
+ * (deleted, admin revoked, etc.) — callers surface a clearer error
+ * than Meta's "Invalid parameter".
+ */
+export async function getPageAccessToken(
+  userId: string,
+  userAccessToken: string,
+  pageId: string,
+): Promise<string | undefined> {
+  const pages = await listUserPages(userId, userAccessToken);
+  return pages.find((p) => p.id === pageId)?.access_token;
 }
 
 // ----- DELETE /me/permissions (revoke) -----

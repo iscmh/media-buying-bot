@@ -151,7 +151,14 @@ export interface PresetRow {
   perAdDailyBudgetUsd: number;
 }
 
-export async function loadPresetsForUser(userId: string): Promise<PresetRow[]> {
+/**
+ * Polish-31.0.85: Issue 3 — tenant isolation. The userId parameter is
+ * gone; the caller id is the authenticated session id. Any
+ * authenticated user could previously list another user's presets by
+ * passing their id.
+ */
+export async function loadPresetsForUser(): Promise<PresetRow[]> {
+  const userId = await requireUserId();
   const db = getDb();
   const rows = await db.query.userLaunchPresets.findMany({
     where: eq(schema.userLaunchPresets.userId, userId),

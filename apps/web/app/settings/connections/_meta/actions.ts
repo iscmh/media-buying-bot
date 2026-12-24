@@ -132,13 +132,22 @@ async function getActiveToken(userId: string): Promise<string> {
   return decryptSecret(conn.accessTokenEncrypted);
 }
 
-export async function listMetaResources(userId: string): Promise<
+/**
+ * Polish-31.0.85: Issue 3 — tenant isolation. This action no longer
+ * accepts a userId parameter; it derives the caller's id from the
+ * authenticated session via requireUser(). The previous signature let
+ * any authenticated user list another user's resources by passing
+ * their id as an argument.
+ */
+export async function listMetaResources(): Promise<
   | {
       businesses: BusinessRow[];
       adAccounts: AdAccountRow[];
     }
   | { error: string }
 > {
+  const user = await requireUser();
+  const userId = user.id;
   const db = getDb();
   const conn = await db.query.metaConnections.findFirst({
     where: and(eq(schema.metaConnections.userId, userId), isNull(schema.metaConnections.deletedAt)),
@@ -195,7 +204,7 @@ export async function selectMetaBusinessAction(
   const db = getDb();
 
   // Re-verify the chosen ad accounts are actually selectable + scoped to chosen BM.
-  const resources = await listMetaResources(user.id);
+  const resources = await listMetaResources();
   if ('error' in resources) {
     return { ok: false, errorMessage: resources.error };
   }
@@ -252,17 +261,17 @@ export async function selectMetaBusinessAction(
   const accountTimezone = primaryAccount?.timezone_name ?? null;
   const minDailyBudgetMinor = accountCurrency ? metaMinimumMinor(accountCurrency) : null;
 
-  let pagesPayload: Array<{ id: string; name: string; accessToken?: string; tasks?: string[] }> =
-    [];
+  // Polish-31.0.85: Issue 2 — NEVER persist page access tokens. The
+  // previous iteration wrote `access_token` into meta_connections.pages
+  // jsonb in plaintext. Fresh page tokens are fetched on demand at
+  // launch time via getPageAccessToken() → /me/accounts using the BISU
+  // / user token (which IS encrypted at rest).
+  let pagesPayload: Array<{ id: string; name: string; tasks?: string[] }> = [];
   try {
-    // Pull pages with the same token used for the listing flow; if it
-    // fails, we don't block selection — launch path will surface a
-    // clearer error than Meta's "Invalid parameter".
     const fetched = await listUserPages(user.id, await getActiveToken(user.id));
     pagesPayload = fetched.map((p) => ({
       id: p.id,
       name: p.name,
-      accessToken: p.access_token,
       tasks: p.tasks,
     }));
   } catch {

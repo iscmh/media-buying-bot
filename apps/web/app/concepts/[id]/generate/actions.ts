@@ -777,7 +777,19 @@ function extractInnerVisionAnalysisLocal(
 // Polish-21 form iteration once we have a stable public endpoint;
 // for now the operator sees only the dollar-cost estimate.
 
-export async function loadConnectedProviders(userId: string): Promise<ConnectedProviders> {
+/**
+ * Polish-31.0.85: Issue 3 — tenant isolation. The userId parameter is
+ * gone; this action derives the caller id from the authenticated
+ * session. Previously any authenticated user could inspect another
+ * user's connected-provider state by passing their id.
+ */
+export async function loadConnectedProviders(): Promise<ConnectedProviders> {
+  const supabase = await getSupabaseServerClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) redirect('/login');
+  const userId = user.id;
   const db = getDb();
   const aiRows = await db.query.aiProviderConnections.findMany({
     where: and(

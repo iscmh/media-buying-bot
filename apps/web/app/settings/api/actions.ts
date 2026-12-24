@@ -146,8 +146,17 @@ export interface ApiKeyListRow {
   revokedAt: string | null;
 }
 
-export async function listApiKeysForUser(userId: string): Promise<ApiKeyListRow[]> {
-  const rows: ApiKeyRow[] = await listApiKeys(userId);
+/**
+ * Polish-31.0.85: Issue 3 — tenant isolation. This action no longer
+ * accepts a userId parameter. The caller id is derived from
+ * assertApiAccess(), which both authenticates and gates on role /
+ * founding-member. The previous signature let any authenticated user
+ * list another user's API keys by passing their id.
+ */
+export async function listApiKeysForUser(): Promise<ApiKeyListRow[]> {
+  const gate = await assertApiAccess();
+  if (!gate.hasAccess) return [];
+  const rows: ApiKeyRow[] = await listApiKeys(gate.userId);
   return rows.map((r) => ({
     id: r.id,
     name: r.name,
