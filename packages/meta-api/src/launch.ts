@@ -107,6 +107,8 @@ export interface CreateCampaignInput {
   userId: string;
   /** Phase 4b BYOC: user-side decrypted access token. Empty/'' for mock. */
   accessToken: string;
+  /** Polish-31.0.84: forwarded to callMeta for appsecret_proof scoping. */
+  connectionMethod?: string | null;
   adAccountId: string;
   name: string;
   objective: string; // e.g. 'OUTCOME_SALES' / 'OUTCOME_TRAFFIC'
@@ -217,6 +219,7 @@ export async function createCampaign(
   return invokeMetaCreate({
     userId: input.userId,
     accessToken: input.accessToken,
+    connectionMethod: input.connectionMethod ?? null,
     endpoint,
     body,
     callerMode: input.mode,
@@ -249,6 +252,8 @@ export type MetaPublisherPlatform = 'facebook' | 'instagram' | 'audience_network
 export interface CreateAdSetInput {
   userId: string;
   accessToken: string;
+  /** Polish-31.0.84: forwarded to callMeta for appsecret_proof scoping. */
+  connectionMethod?: string | null;
   adAccountId: string;
   campaignId: string;
   name: string;
@@ -532,6 +537,7 @@ export async function createAdSet(input: CreateAdSetInput): Promise<MetaCreateRe
   return invokeMetaCreate({
     userId: input.userId,
     accessToken: input.accessToken,
+    connectionMethod: input.connectionMethod ?? null,
     endpoint,
     body,
     callerMode: input.mode,
@@ -552,6 +558,8 @@ export async function createAdSet(input: CreateAdSetInput): Promise<MetaCreateRe
 export interface UploadAdImageInput {
   userId: string;
   accessToken: string;
+  /** Polish-31.0.84: forwarded to callMeta for appsecret_proof scoping. */
+  connectionMethod?: string | null;
   adAccountId: string;
   /** Supabase Storage public URL for the generated variant image. */
   imageUrl: string;
@@ -639,6 +647,7 @@ export async function uploadAdImage(input: UploadAdImageInput): Promise<UploadAd
       method: 'POST',
       formData,
       accessToken: input.accessToken,
+      connectionMethod: input.connectionMethod ?? null,
     });
     if (result.status < 200 || result.status >= 300) {
       const { message, code } = extractMetaError(result.body);
@@ -706,6 +715,8 @@ const META_API_VERSION = process.env.META_API_VERSION ?? 'v21.0';
 export interface UploadAdVideoInput {
   userId: string;
   accessToken: string;
+  /** Polish-31.0.84: forwarded to callMeta for appsecret_proof scoping. */
+  connectionMethod?: string | null;
   adAccountId: string;
   /** Public URL Meta can fetch (Supabase signed URL or HeyGen CDN URL). */
   videoUrl: string;
@@ -804,6 +815,8 @@ export async function uploadAdVideo(input: UploadAdVideoInput): Promise<UploadAd
 export interface PollMetaVideoReadyInput {
   userId: string;
   accessToken: string;
+  /** Polish-31.0.84: forwarded to callMeta for appsecret_proof scoping. */
+  connectionMethod?: string | null;
   videoId: string;
   /** Defaults to 60s. Meta typically finishes processing in 10-30s. */
   timeoutMs?: number;
@@ -872,6 +885,8 @@ export async function pollMetaVideoReady(
 export interface FetchMetaVideoThumbnailInput {
   userId: string;
   accessToken: string;
+  /** Polish-31.0.84: forwarded to callMeta for appsecret_proof scoping. */
+  connectionMethod?: string | null;
   videoId: string;
 }
 
@@ -959,6 +974,8 @@ export type MetaCallToActionType =
 export interface CreateAdCreativeInput {
   userId: string;
   accessToken: string;
+  /** Polish-31.0.84: forwarded to callMeta for appsecret_proof scoping. */
+  connectionMethod?: string | null;
   adAccountId: string;
   name: string;
   /** Polish-3.6: image vs video. Old callers can keep passing imageHash. */
@@ -1065,6 +1082,7 @@ export async function createAdCreative(
   return invokeMetaCreate({
     userId: input.userId,
     accessToken: input.accessToken,
+    connectionMethod: input.connectionMethod ?? null,
     endpoint,
     body,
     callerMode: input.mode,
@@ -1080,6 +1098,8 @@ export async function createAdCreative(
 export interface CreateAdInput {
   userId: string;
   accessToken: string;
+  /** Polish-31.0.84: forwarded to callMeta for appsecret_proof scoping. */
+  connectionMethod?: string | null;
   adAccountId: string;
   adSetId: string;
   creativeId: string;
@@ -1123,6 +1143,7 @@ export async function createAd(input: CreateAdInput): Promise<MetaCreateResult<'
   return invokeMetaCreate({
     userId: input.userId,
     accessToken: input.accessToken,
+    connectionMethod: input.connectionMethod ?? null,
     endpoint,
     body,
     callerMode: input.mode,
@@ -1139,6 +1160,7 @@ export async function createAd(input: CreateAdInput): Promise<MetaCreateResult<'
 async function invokeMetaCreate<T extends string>(input: {
   userId: string;
   accessToken: string;
+  connectionMethod?: string | null;
   endpoint: string;
   body: Record<string, unknown>;
   callerMode: LaunchMode;
@@ -1153,6 +1175,7 @@ async function invokeMetaCreate<T extends string>(input: {
       method: 'POST',
       body: input.body,
       accessToken: input.accessToken,
+      connectionMethod: input.connectionMethod ?? null,
     });
 
     // Graph API returns 200 with the new object's id on success; 4xx +
@@ -1249,6 +1272,8 @@ function extractMetaError(body: unknown): { message?: string; code?: number } {
 export interface DeleteMetaObjectInput {
   userId: string;
   accessToken: string;
+  /** Polish-31.0.84: forwarded to callMeta for appsecret_proof scoping. */
+  connectionMethod?: string | null;
   /** The full Meta object id, e.g. '52552097768220'. */
   objectId: string;
   mode: LaunchMode;
@@ -1287,6 +1312,7 @@ async function deleteMetaObject(
       endpoint,
       method: 'DELETE',
       accessToken: input.accessToken,
+      connectionMethod: input.connectionMethod ?? null,
     });
     if (result.status >= 200 && result.status < 300) {
       return { ok: true, dryRun: false };

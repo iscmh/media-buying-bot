@@ -211,6 +211,9 @@ export const metaAdLauncher = inngest.createFunction(
         nicheTag: concept?.nicheTag ?? null,
         adAccountId: effectiveAdAccountId,
         accessToken,
+        // Polish-31.0.84: carry connection_method down to every Meta
+        // helper so callMeta can decide whether to send appsecret_proof.
+        connectionMethod: (metaConn?.connectionMethod ?? null) as string | null,
         dailyBudgetUsd,
         optimizationGoal: (event.data.optimizationGoal ??
           settings.defaultOptimizationGoal) as MetaOptimizationGoal,
@@ -336,6 +339,7 @@ export const metaAdLauncher = inngest.createFunction(
       createCampaign({
         userId,
         accessToken: ctx.accessToken,
+        connectionMethod: ctx.connectionMethod,
         adAccountId: ctx.adAccountId,
         name: sharedCampaignName,
         objective: sharedObjective,
@@ -389,6 +393,7 @@ export const metaAdLauncher = inngest.createFunction(
               const adSet = await createAdSet({
                 userId,
                 accessToken: ctx.accessToken,
+                connectionMethod: ctx.connectionMethod,
                 adAccountId: ctx.adAccountId,
                 campaignId: campaign.id,
                 name: `${baseName} — ad set`,
@@ -448,6 +453,7 @@ export const metaAdLauncher = inngest.createFunction(
                 const imageUpload = await uploadAdImage({
                   userId,
                   accessToken: ctx.accessToken,
+                  connectionMethod: ctx.connectionMethod,
                   adAccountId: ctx.adAccountId,
                   imageUrl: variant.fileUrl,
                   mode: callerMode,
@@ -471,6 +477,7 @@ export const metaAdLauncher = inngest.createFunction(
                 const videoUpload = await uploadAdVideo({
                   userId,
                   accessToken: ctx.accessToken,
+                  connectionMethod: ctx.connectionMethod,
                   adAccountId: ctx.adAccountId,
                   videoUrl: variant.fileUrl,
                   mode: callerMode,
@@ -496,6 +503,7 @@ export const metaAdLauncher = inngest.createFunction(
                   const ready = await pollMetaVideoReady({
                     userId,
                     accessToken: ctx.accessToken,
+                    connectionMethod: ctx.connectionMethod,
                     videoId: videoUpload.videoId,
                   });
                   if (!ready.ok) {
@@ -506,6 +514,7 @@ export const metaAdLauncher = inngest.createFunction(
                   const thumb = await fetchMetaVideoThumbnail({
                     userId,
                     accessToken: ctx.accessToken,
+                    connectionMethod: ctx.connectionMethod,
                     videoId: videoUpload.videoId,
                   });
                   if (!thumb.ok || !thumb.thumbnailUrl) {
@@ -524,6 +533,7 @@ export const metaAdLauncher = inngest.createFunction(
               const creative = await createAdCreative({
                 userId,
                 accessToken: ctx.accessToken,
+                connectionMethod: ctx.connectionMethod,
                 adAccountId: ctx.adAccountId,
                 name: `${baseName} — creative`,
                 media: creativeMedia,
@@ -547,6 +557,7 @@ export const metaAdLauncher = inngest.createFunction(
               const ad = await createAd({
                 userId,
                 accessToken: ctx.accessToken,
+                connectionMethod: ctx.connectionMethod,
                 adAccountId: ctx.adAccountId,
                 adSetId: adSet.id,
                 creativeId: creative.id,
@@ -635,6 +646,7 @@ export const metaAdLauncher = inngest.createFunction(
                 const r = await deleteAdSet({
                   userId,
                   accessToken: ctx.accessToken,
+                  connectionMethod: ctx.connectionMethod,
                   objectId: createdAdSetId,
                   mode: callerMode,
                   generationJobId,

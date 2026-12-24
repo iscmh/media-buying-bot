@@ -42,6 +42,18 @@ export interface MetaCallInput {
   plannedSpend?: number;
   /** User's decrypted access token. Caller decrypts; we never see ciphertext here. */
   accessToken: string;
+  /**
+   * Polish-31.0.84: the meta_connections.connection_method that issued
+   * this token. Drives the appsecret_proof decision — Meta expects a
+   * proof computed with the originating app's secret, so we only send
+   * it when the token is our BISU ('fb_login_business'). For legacy
+   * manual-paste tokens (which may have been issued by a different
+   * Meta app — the user's own dev app, a test app, ...) sending OUR
+   * app secret as the HMAC key produces an invalid proof and breaks
+   * the call. Leave undefined / null for tokens of unknown origin —
+   * safer to skip the proof than to send a bogus one.
+   */
+  connectionMethod?: string | null;
 }
 
 export interface MetaCallResult {
@@ -118,16 +130,27 @@ export async function callMeta(input: MetaCallInput): Promise<MetaCallResult> {
   // surface the parsed body so the caller can decide whether to retry
   // (5xx → yes via Inngest retry) or write a launched_ads
   // rejected_by_meta row (4xx).
-  // Polish-31.0.83: appsecret_proof is mandatory for production apps.
-  // HMAC-SHA256(accessToken, META_APP_SECRET), hex-encoded, as a query
-  // param. Guards against a leaked user token being used without the
-  // server secret. We append it to the URL (not the body) so it works
-  // for GET, POST, DELETE and multipart uniformly.
+  // Polish-31.0.83 → Polish-31.0.84: appsecret_proof is mandatory for
+  // production apps BUT only when the token was issued by our app. The
+  // proof is HMAC-SHA256(accessToken, META_APP_SECRET), hex-encoded, as
+  // a query param — guarding against a leaked user token being used
+  // without the server secret. Appending for a legacy manual-paste
+  // token issued by a DIFFERENT Meta app would send a proof computed
+  // with the wrong HMAC key, and Meta would reject every call.
+  //
+  // Decision: only append when connectionMethod === 'fb_login_business'
+  // (our BISU tokens). For any other origin — legacy manual paste
+  // (manual_system_user_token / manual_user_token / byok) or unknown —
+  // skip the proof. If Meta then rejects such a request because the
+  // originating app requires proof, the caller will see error code
+  // 100/190 with a message about proof and surface a "reconnect via
+  // Facebook Login for Business" nudge.
   const apiVersion = META_API_VERSION_OVERRIDE ?? metaGraphApiVersion();
   const base = `https://graph.facebook.com/${apiVersion}${input.endpoint}`;
   const parsedUrl = new URL(base);
   const appSecret = process.env['META_APP_SECRET'];
-  if (appSecret && input.accessToken) {
+  const shouldAppendProof = input.connectionMethod === 'fb_login_business';
+  if (shouldAppendProof && appSecret && input.accessToken) {
     const proof = createHmac('sha256', appSecret).update(input.accessToken).digest('hex');
     parsedUrl.searchParams.set('appsecret_proof', proof);
   }
@@ -179,13 +202,18 @@ export async function callMeta(input: MetaCallInput): Promise<MetaCallResult> {
       await recordRateLimitHit({ userId: input.userId, errorCode: metaErrorCode! });
     }
 
-    // Polish-31.0.83: on OAuthException / expired-token codes (190,
-    // 102, 463, 467), auto-revoke the local connection. This runs
-    // once per failure; the launcher's dispatcher reads revoked_at on
-    // the next pass and surfaces "reconnect Meta" without silently
-    // retrying against a dead token.
+    // Polish-31.0.83 → Polish-31.0.84: on OAuthException / expired-token
+    // codes (190, 102, 463, 467), auto-revoke the local connection.
+    // Scoped to the same connection_method the failing call was issued
+    // under — a 190 on a BISU token revokes the BISU row, a 190 on a
+    // legacy manual token revokes the manual row, never both. Narrows
+    // the Polish-31.0.83 behavior that matched by userId alone.
     if (status >= 400 && status < 500 && isInvalidTokenError(metaErrorCode)) {
-      await markMetaConnectionInvalid(input.userId, metaErrorCode ?? null);
+      await markMetaConnectionInvalid(
+        input.userId,
+        metaErrorCode ?? null,
+        input.connectionMethod ?? null,
+      );
     }
 
     await logMetaApiCall({
@@ -201,10 +229,11 @@ export async function callMeta(input: MetaCallInput): Promise<MetaCallResult> {
       dryRun: false,
     });
 
-    // Polish-31.0.83: bump last_valid_at so operators have a "token
-    // was good as of X" cue in the Settings UI.
+    // Polish-31.0.83 → Polish-31.0.84: bump last_valid_at so operators
+    // have a "token was good as of X" cue in the Settings UI. Scoped
+    // to the same connection_method the successful call used.
     if (status >= 200 && status < 300) {
-      await bumpMetaConnectionValid(input.userId);
+      await bumpMetaConnectionValid(input.userId, input.connectionMethod ?? null);
     }
 
     return { status, body, dryRun: false, latencyMs: Date.now() - t0 };
@@ -309,12 +338,13 @@ export class MetaRateLimitedError extends Error {
 export async function handleMetaErrorResponse(
   userId: string,
   metaErrorCode: number | undefined,
+  connectionMethod?: string | null,
 ): Promise<void> {
   if (isRateLimitError(metaErrorCode)) {
     await recordRateLimitHit({ userId, errorCode: metaErrorCode! });
   }
   if (isInvalidTokenError(metaErrorCode)) {
-    await markMetaConnectionInvalid(userId, metaErrorCode ?? null);
+    await markMetaConnectionInvalid(userId, metaErrorCode ?? null, connectionMethod ?? null);
   }
 }
 
@@ -328,10 +358,38 @@ export function isInvalidTokenError(errorCode: number | undefined): boolean {
   return errorCode === 190 || errorCode === 102 || errorCode === 463 || errorCode === 467;
 }
 
-async function markMetaConnectionInvalid(userId: string, errorCode: number | null): Promise<void> {
+async function markMetaConnectionInvalid(
+  userId: string,
+  errorCode: number | null,
+  connectionMethod: string | null,
+): Promise<void> {
   try {
     const db = getDb();
     const now = new Date();
+    // Polish-31.0.84: scope the auto-revoke to the same connection_method
+    // the failing call was issued under, so a 190 on a BISU token cannot
+    // revoke a sibling legacy manual-paste row (or vice versa). Only
+    // broadens to "any active row" when the call's connectionMethod is
+    // unknown — legacy path for any pre-0.84 caller.
+    const base = and(
+      eq(schema.metaConnections.userId, userId),
+      isNull(schema.metaConnections.deletedAt),
+      isNull(schema.metaConnections.revokedAt),
+    );
+    const where = connectionMethod
+      ? and(
+          base,
+          eq(
+            schema.metaConnections.connectionMethod,
+            connectionMethod as
+              | 'byok'
+              | 'oauth'
+              | 'fb_login_business'
+              | 'manual_system_user_token'
+              | 'manual_user_token',
+          ),
+        )
+      : base;
     const result = await db
       .update(schema.metaConnections)
       .set({
@@ -339,13 +397,7 @@ async function markMetaConnectionInvalid(userId: string, errorCode: number | nul
         revokeReason: 'invalid_token',
         status: 'error',
       })
-      .where(
-        and(
-          eq(schema.metaConnections.userId, userId),
-          isNull(schema.metaConnections.deletedAt),
-          isNull(schema.metaConnections.revokedAt),
-        ),
-      )
+      .where(where)
       .returning({ id: schema.metaConnections.id });
     if (result.length > 0) {
       await logAuditEvent({
@@ -355,6 +407,7 @@ async function markMetaConnectionInvalid(userId: string, errorCode: number | nul
           source: 'invalid_token_auto_revoke',
           meta_error_code: errorCode,
           connection_id: result[0]?.id ?? null,
+          connection_method: connectionMethod,
         },
       });
     }
@@ -365,19 +418,32 @@ async function markMetaConnectionInvalid(userId: string, errorCode: number | nul
   }
 }
 
-async function bumpMetaConnectionValid(userId: string): Promise<void> {
+async function bumpMetaConnectionValid(
+  userId: string,
+  connectionMethod?: string | null,
+): Promise<void> {
   try {
     const db = getDb();
-    await db
-      .update(schema.metaConnections)
-      .set({ lastValidAt: new Date() })
-      .where(
-        and(
-          eq(schema.metaConnections.userId, userId),
-          isNull(schema.metaConnections.deletedAt),
-          isNull(schema.metaConnections.revokedAt),
-        ),
-      );
+    const base = and(
+      eq(schema.metaConnections.userId, userId),
+      isNull(schema.metaConnections.deletedAt),
+      isNull(schema.metaConnections.revokedAt),
+    );
+    const where = connectionMethod
+      ? and(
+          base,
+          eq(
+            schema.metaConnections.connectionMethod,
+            connectionMethod as
+              | 'byok'
+              | 'oauth'
+              | 'fb_login_business'
+              | 'manual_system_user_token'
+              | 'manual_user_token',
+          ),
+        )
+      : base;
+    await db.update(schema.metaConnections).set({ lastValidAt: new Date() }).where(where);
   } catch {
     // Non-fatal — this is a diagnostic bump only.
   }

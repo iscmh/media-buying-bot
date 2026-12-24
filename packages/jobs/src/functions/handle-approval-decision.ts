@@ -135,7 +135,7 @@ export const handleApprovalDecision = inngest.createFunction(
           eq(schema.metaConnections.userId, userId),
           eq(schema.metaConnections.status, 'active'),
         ),
-        columns: { accessTokenEncrypted: true },
+        columns: { accessTokenEncrypted: true, connectionMethod: true },
       });
       let accessToken = '';
       if (metaConn?.accessTokenEncrypted) {
@@ -145,7 +145,10 @@ export const handleApprovalDecision = inngest.createFunction(
           // Empty token only fails the live path — mock still succeeds.
         }
       }
-      return { accessToken };
+      // Polish-31.0.84: forward to pauseAd / scaleAdBudget so callMeta
+      // only sends appsecret_proof for our BISU tokens.
+      const connectionMethod: string | null = metaConn?.connectionMethod ?? null;
+      return { accessToken, connectionMethod };
     });
 
     const mode: LaunchMode = ad.mode === 'live' ? 'live' : 'mock';
@@ -168,6 +171,7 @@ export const handleApprovalDecision = inngest.createFunction(
         const r = pauseAd({
           userId,
           accessToken: conn.accessToken,
+          connectionMethod: conn.connectionMethod,
           adId: ad.metaAdId!,
           mode,
         });
@@ -233,6 +237,7 @@ export const handleApprovalDecision = inngest.createFunction(
       scaleAdBudget({
         userId,
         accessToken: conn.accessToken,
+        connectionMethod: conn.connectionMethod,
         adSetId: ad.metaAdSetId!,
         newDailyBudgetUsd: proposedBudgetUsd,
         mode,

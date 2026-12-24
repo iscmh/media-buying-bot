@@ -20,6 +20,11 @@ export interface PauseAdInput {
   accessToken: string;
   adId: string;
   mode: LaunchMode;
+  /**
+   * Polish-31.0.84: connection_method of the token. Forwarded to
+   * callMeta to scope appsecret_proof to BISU tokens only.
+   */
+  connectionMethod?: string | null;
 }
 
 export interface LifecycleResult {
@@ -59,6 +64,7 @@ export async function pauseAd(input: PauseAdInput): Promise<LifecycleResult> {
     accessToken: input.accessToken,
     endpoint,
     body,
+    connectionMethod: input.connectionMethod ?? null,
   });
 }
 
@@ -68,6 +74,11 @@ export interface ScaleAdBudgetInput {
   adSetId: string;
   newDailyBudgetUsd: number;
   mode: LaunchMode;
+  /**
+   * Polish-31.0.84: connection_method of the token. Forwarded to
+   * callMeta to scope appsecret_proof to BISU tokens only.
+   */
+  connectionMethod?: string | null;
 }
 
 export async function scaleAdBudget(input: ScaleAdBudgetInput): Promise<LifecycleResult> {
@@ -102,6 +113,7 @@ export async function scaleAdBudget(input: ScaleAdBudgetInput): Promise<Lifecycl
     accessToken: input.accessToken,
     endpoint,
     body,
+    connectionMethod: input.connectionMethod ?? null,
   });
 }
 
@@ -110,6 +122,7 @@ async function invokeLifecycleCall(input: {
   accessToken: string;
   endpoint: string;
   body: Record<string, unknown>;
+  connectionMethod?: string | null;
 }): Promise<LifecycleResult> {
   try {
     const result = await callMeta({
@@ -118,6 +131,7 @@ async function invokeLifecycleCall(input: {
       method: 'POST',
       body: input.body,
       accessToken: input.accessToken,
+      connectionMethod: input.connectionMethod ?? null,
     });
     if (result.status >= 200 && result.status < 300) {
       return { ok: true, dryRun: false };

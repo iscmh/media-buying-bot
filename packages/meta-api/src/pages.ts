@@ -25,6 +25,8 @@ export interface MetaPageSummary {
 export async function fetchUserPages(input: {
   userId: string;
   accessToken: string;
+  /** Polish-31.0.84: forwarded for appsecret_proof scoping. */
+  connectionMethod?: string | null;
 }): Promise<{ ok: boolean; pages: MetaPageSummary[]; errorMessage?: string }> {
   // GET /me/accounts?fields=id,name,category,access_token
   let result;
@@ -34,6 +36,7 @@ export async function fetchUserPages(input: {
       endpoint: '/me/accounts?fields=id,name,category,access_token',
       method: 'GET',
       accessToken: input.accessToken,
+      connectionMethod: input.connectionMethod ?? null,
     });
   } catch (err) {
     const pages = await cachedPages(input.userId);

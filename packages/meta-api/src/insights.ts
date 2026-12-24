@@ -40,6 +40,12 @@ export interface GetAdInsightsInput {
   mode: LaunchMode;
   /** Date preset in days; default 7. Meta supports 1/3/7/14/28. */
   dateRangeDays?: number;
+  /**
+   * Polish-31.0.84: meta_connections.connection_method that issued the
+   * token. Forwarded to callMeta so appsecret_proof is scoped to our
+   * BISU tokens only. Null / undefined → no proof.
+   */
+  connectionMethod?: string | null;
 }
 
 export interface GetAdInsightsResult {
@@ -82,6 +88,7 @@ export async function getAdInsights(input: GetAdInsightsInput): Promise<GetAdIns
       endpoint,
       method: 'GET',
       accessToken: input.accessToken,
+      connectionMethod: input.connectionMethod ?? null,
     });
     if (result.status < 200 || result.status >= 300) {
       return {

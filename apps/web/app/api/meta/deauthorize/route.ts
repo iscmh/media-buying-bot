@@ -67,10 +67,17 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   const db = getDb();
   const now = new Date();
 
-  // Match any active connection whose system_user_id OR fb_user_id
-  // matches the revoking Meta user.
+  // Polish-31.0.84: filter by connection_method='fb_login_business' so
+  // this webhook (which verifies with OUR app secret) can only revoke
+  // rows our app actually issued. A legacy manually-pasted token that
+  // happens to share a Meta user id with a BISU row stays untouched —
+  // we don't have authority to deauth tokens issued by another app.
   const matches = await db.query.metaConnections.findMany({
-    where: and(isNull(schema.metaConnections.deletedAt), isNull(schema.metaConnections.revokedAt)),
+    where: and(
+      isNull(schema.metaConnections.deletedAt),
+      isNull(schema.metaConnections.revokedAt),
+      eq(schema.metaConnections.connectionMethod, 'fb_login_business'),
+    ),
     columns: {
       id: true,
       userId: true,
@@ -81,6 +88,30 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   const affected = matches.filter(
     (m) => m.systemUserId === metaUserId || m.fbUserId === metaUserId,
   );
+
+  // Operator visibility: no matches = legitimate webhook for a user that
+  // never had a BISU row (or already revoked one). >1 matches = the same
+  // Meta user had multiple active BISU connections (shouldn't normally
+  // happen — surface as audit so an operator can look).
+  if (affected.length === 0) {
+    await logAuditEvent({
+      userId: null,
+      eventType: 'meta_deauthorize_webhook_no_match',
+      eventData: {
+        meta_user_id: metaUserId,
+        reason: 'no_active_fb_login_business_row',
+      },
+    });
+  } else if (affected.length > 1) {
+    await logAuditEvent({
+      userId: null,
+      eventType: 'meta_deauthorize_webhook_multi_match',
+      eventData: {
+        meta_user_id: metaUserId,
+        connection_ids: affected.map((m) => m.id),
+      },
+    });
+  }
 
   for (const row of affected) {
     await db

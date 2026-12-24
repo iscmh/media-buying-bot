@@ -170,6 +170,11 @@ async function MetaTab({ userId, oauthError }: { userId: string; oauthError?: st
       accountCurrency: true,
       accountTimezone: true,
       pages: true,
+      // Polish-31.0.84: surface the FB-Login-for-Business metadata the
+      // connect callback persists — drives the ADVERTISE / ANALYZE
+      // badges + the "last activity" row in the summary card.
+      adAccountsJson: true,
+      lastValidAt: true,
     },
   });
 
@@ -216,6 +221,8 @@ async function MetaTab({ userId, oauthError }: { userId: string; oauthError?: st
         accountCurrency={conn.accountCurrency ?? null}
         accountTimezone={conn.accountTimezone ?? null}
         pageCount={pageCount}
+        adAccountsJson={conn.adAccountsJson ?? null}
+        lastValidAt={conn.lastValidAt ?? null}
       />
       <div className="border-border-subtle bg-bg-surface rounded-md border p-4 text-sm">
         <p className="text-fg font-medium">Before your first live launch</p>

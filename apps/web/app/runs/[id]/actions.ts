@@ -207,7 +207,7 @@ export async function refreshMetaPagesAction(): Promise<{
       eq(schema.metaConnections.userId, user.id),
       eq(schema.metaConnections.status, 'active'),
     ),
-    columns: { accessTokenEncrypted: true },
+    columns: { accessTokenEncrypted: true, connectionMethod: true },
   });
   if (!metaConn?.accessTokenEncrypted) {
     return { ok: false, pages: [], errorMessage: 'No active Meta connection.' };
@@ -222,7 +222,13 @@ export async function refreshMetaPagesAction(): Promise<{
       errorMessage: `Failed to decrypt Meta access token: ${err instanceof Error ? err.message : String(err)}`,
     };
   }
-  const result = await fetchUserPages({ userId: user.id, accessToken });
+  // Polish-31.0.84: forward connection_method so callMeta can scope
+  // appsecret_proof to our BISU tokens.
+  const result = await fetchUserPages({
+    userId: user.id,
+    accessToken,
+    connectionMethod: metaConn.connectionMethod ?? null,
+  });
   return {
     ok: result.ok,
     pages: result.pages.map((p) => ({ pageId: p.pageId, pageName: p.pageName })),

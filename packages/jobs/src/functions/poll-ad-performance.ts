@@ -146,7 +146,7 @@ export const pollAdPerformance = inngest.createFunction(
             eq(schema.metaConnections.userId, userId),
             eq(schema.metaConnections.status, 'active'),
           ),
-          columns: { accessTokenEncrypted: true },
+          columns: { accessTokenEncrypted: true, connectionMethod: true },
         });
 
         let accessToken = '';
@@ -158,8 +158,11 @@ export const pollAdPerformance = inngest.createFunction(
             // mock rows still loop fine.
           }
         }
+        // Polish-31.0.84: forward to getAdInsights so callMeta can
+        // scope appsecret_proof to BISU tokens.
+        const connectionMethod: string | null = metaConn?.connectionMethod ?? null;
 
-        return { settings, ripe, pendingAdIdArray, accessToken };
+        return { settings, ripe, pendingAdIdArray, accessToken, connectionMethod };
       });
 
       if (!ctx) continue;
@@ -188,6 +191,7 @@ export const pollAdPerformance = inngest.createFunction(
               const insightsResult = await getAdInsights({
                 userId,
                 accessToken: ctx.accessToken,
+                connectionMethod: ctx.connectionMethod,
                 adId: ad.metaAdId,
                 mode,
               });
