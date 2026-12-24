@@ -1,20 +1,37 @@
 import { and, eq, isNull, lt, sql } from 'drizzle-orm';
 import { NextResponse, type NextRequest } from 'next/server';
 import { encryptSecret, getDb, logAuditEvent, schema } from '@mbb/db';
-import { metaGraphBase, metaRedirectUri, META_FB_LOGIN_BUSINESS_SCOPES } from '@mbb/shared';
+import { metaGraphBase, metaRedirectUri } from '@mbb/shared';
 import { appsecretProof } from '@/lib/meta/signed-request';
+import { sanitizeMetaResponse } from '@/lib/meta/sanitize-response';
 import { getSupabaseServerClient } from '@/lib/supabase/server';
 
 /**
- * Polish-31.0.83: FB Login for Business callback.
+ * Polish-31.0.86: FB Login for Business callback.
  *
  * Verifies state (DB + cookie), exchanges code → BISU access token,
- * fetches the connection's metadata (/me + /me/adaccounts), encrypts
- * and persists the token, and redirects to the Settings UI.
+ * introspects the token via /v27.0/debug_token (NOT /me/permissions —
+ * see below), fetches ad accounts, persists the encrypted token, and
+ * redirects to the Settings UI.
  *
- * Non-expiring Business Integration System User tokens — no
- * short-lived → long-lived exchange is needed (unlike the legacy
- * /api/auth/meta/* flow).
+ * Why /debug_token and not /me/permissions
+ * ----------------------------------------
+ * /me/permissions returns the per-user granted permission list for a
+ * standard USER token. For a Business Integration System User (BISU)
+ * token issued by FB Login for Business, scopes are determined by the
+ * server-side Configuration (config_id) rather than per-user consent
+ * — /me/permissions on a BISU typically returns just `public_profile`
+ * even when the real granted scopes are ads_management etc.
+ *
+ * The correct introspection endpoint is `/v27.0/debug_token`, called
+ * server-to-server with an "app access token" (`{APP_ID}|{APP_SECRET}`)
+ * in the `access_token` param and the BISU token in `input_token`.
+ * This returns the actual granted scopes, granular_scopes (per ad
+ * account task delegation), token type, issuing app_id, validity, and
+ * expiry.
+ *
+ * Non-expiring BISU tokens — no short-lived → long-lived exchange is
+ * needed (unlike the legacy /api/auth/meta/* flow).
  */
 
 const STATE_COOKIE_NAME = '__Host-meta_oauth_state';
@@ -43,17 +60,26 @@ interface MeResponse {
   client_business_id?: string;
 }
 
-interface PermissionRow {
-  permission: string;
-  status: 'granted' | 'declined' | string;
+// Shape of the /debug_token response body we care about.
+interface DebugTokenData {
+  app_id?: string;
+  type?: string;
+  application?: string;
+  data_access_expires_at?: number;
+  expires_at?: number;
+  is_valid?: boolean;
+  issued_at?: number;
+  scopes?: string[];
+  granular_scopes?: Array<{ scope: string; target_ids?: string[] }>;
+  user_id?: string;
+}
+interface DebugTokenResponse {
+  data?: DebugTokenData;
+  error?: { message?: string; code?: number; type?: string };
 }
 
-interface PermissionsResponse {
-  data?: PermissionRow[];
-}
-
-// Polish-31.0.85 (Issue 7): scopes the user MUST grant for the app to
-// function. If any is missing we mark the connection revoked with
+// Polish-31.0.86: scopes the user MUST grant for the app to function.
+// If any is missing we mark the connection revoked with
 // `scopes_insufficient` and redirect the UI with an actionable error.
 // ads_read is pulled in as a dependency of ads_management and usually
 // comes along for the ride, so it's not strictly required.
@@ -81,8 +107,9 @@ interface AdAccountItem {
   tasks?: string[];
 }
 
-interface AdAccountsResponse {
+interface AdAccountsResponseShape {
   data?: MetaAdAccountRaw[];
+  error?: { message?: string; code?: number; type?: string };
 }
 
 function normalizeAdAccount(raw: MetaAdAccountRaw): AdAccountItem {
@@ -95,6 +122,29 @@ function normalizeAdAccount(raw: MetaAdAccountRaw): AdAccountItem {
     business: raw.business ?? null,
     tasks: raw.tasks,
   };
+}
+
+async function markConnectionRevoked(args: {
+  userId: string;
+  revokeReason: string;
+}): Promise<void> {
+  const db = getDb();
+  const now = new Date();
+  await db
+    .update(schema.metaConnections)
+    .set({
+      status: 'revoked',
+      revokedAt: now,
+      revokeReason: args.revokeReason,
+      lastValidAt: null,
+    })
+    .where(
+      and(
+        eq(schema.metaConnections.userId, args.userId),
+        isNull(schema.metaConnections.deletedAt),
+        isNull(schema.metaConnections.revokedAt),
+      ),
+    );
 }
 
 export async function GET(req: NextRequest): Promise<NextResponse> {
@@ -192,12 +242,115 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     return errorRedirect(req, 'network_error');
   }
 
-  // Fetch /me + /me/permissions + /me/adaccounts with appsecret_proof.
+  // Polish-31.0.86: /debug_token introspection.
+  //
+  // IMPORTANT — `access_token` here is the "app access token" format
+  // `{META_APP_ID}|{META_APP_SECRET}` (literal `|` between the two).
+  // This is the ONLY place in the codebase that should ever construct
+  // that string. Never log it, never put it in a user-facing response,
+  // never return it from a step.run.
+  let debugData: DebugTokenData;
+  try {
+    const dtUrl = new URL(`${metaGraphBase()}/debug_token`);
+    dtUrl.searchParams.set('input_token', accessToken);
+    // App access token — see note above. Not sent through callMeta
+    // because this introspection flow uses the app token, not a
+    // user/BISU token, and doesn't fit the per-connection chokepoint.
+    dtUrl.searchParams.set('access_token', `${appId}|${appSecret}`);
+    const dtRes = await fetch(dtUrl.toString(), { method: 'GET', cache: 'no-store' });
+    const dtBody = (await dtRes.json().catch(() => ({}))) as DebugTokenResponse;
+    if (!dtRes.ok) {
+      await logAuditEvent({
+        userId: user.id,
+        eventType: 'meta_fb_login_business_debug_token_failed',
+        eventData: {
+          http_status: dtRes.status,
+          sanitized_body: sanitizeMetaResponse(dtBody),
+        },
+      });
+      await markConnectionRevoked({ userId: user.id, revokeReason: 'debug_token_call_failed' });
+      return errorRedirect(req, 'token_validation_failed');
+    }
+    debugData = dtBody.data ?? {};
+  } catch (err) {
+    await logAuditEvent({
+      userId: user.id,
+      eventType: 'meta_fb_login_business_debug_token_failed',
+      eventData: { fetch_error: err instanceof Error ? err.message : String(err) },
+    });
+    await markConnectionRevoked({ userId: user.id, revokeReason: 'debug_token_call_failed' });
+    return errorRedirect(req, 'token_validation_failed');
+  }
+
+  // Check 2: is_valid.
+  if (debugData.is_valid !== true) {
+    await logAuditEvent({
+      userId: user.id,
+      eventType: 'meta_fb_login_business_debug_token_failed',
+      eventData: {
+        reason: 'is_valid=false',
+        sanitized_debug: sanitizeMetaResponse(debugData),
+      },
+    });
+    await markConnectionRevoked({ userId: user.id, revokeReason: 'token_invalid' });
+    return errorRedirect(req, 'token_invalid');
+  }
+
+  // Check 3 (security-critical): app_id must match ours. A token from
+  // a different Meta app must NEVER be accepted.
+  if (debugData.app_id !== appId) {
+    await logAuditEvent({
+      userId: user.id,
+      eventType: 'meta_fb_login_business_wrong_app_id',
+      eventData: {
+        // Log ONLY the received app_id — never the token.
+        received_app_id: debugData.app_id ?? null,
+      },
+    });
+    await markConnectionRevoked({ userId: user.id, revokeReason: 'wrong_app_id' });
+    return errorRedirect(req, 'wrong_app_id');
+  }
+
+  // Check 4: non-blocking warning if type !== SYSTEM_USER. The token
+  // may still be functional but the FB Login for Business config isn't
+  // issuing BISU tokens as expected.
+  if (debugData.type !== 'SYSTEM_USER') {
+    await logAuditEvent({
+      userId: user.id,
+      eventType: 'meta_fb_login_business_not_system_user',
+      eventData: { received_type: debugData.type ?? null },
+    });
+  }
+
+  // Check 5: required scopes present.
+  const grantedScopes = Array.isArray(debugData.scopes) ? debugData.scopes : [];
+  const missingScopes = REQUIRED_SCOPES.filter((s) => !grantedScopes.includes(s));
+  const scopesInsufficient = missingScopes.length > 0;
+
+  // Normalize granular_scopes so downstream readers never have to deal
+  // with undefined target_ids.
+  const granularScopes = Array.isArray(debugData.granular_scopes)
+    ? debugData.granular_scopes.map((g) => ({
+        scope: g.scope,
+        target_ids: Array.isArray(g.target_ids) ? g.target_ids : [],
+      }))
+    : [];
+
+  // Check 7 (non-blocking): BISU tokens should have expires_at = 0.
+  if (typeof debugData.expires_at === 'number' && debugData.expires_at !== 0) {
+    await logAuditEvent({
+      userId: user.id,
+      eventType: 'meta_fb_login_business_expiring_token',
+      eventData: { expires_at: debugData.expires_at },
+    });
+  }
+
+  // Fetch /me + /me/adaccounts with appsecret_proof.
   const proof = appsecretProof(accessToken, appSecret);
   let meData: MeResponse = {};
   let adAccounts: AdAccountItem[] = [];
-  let grantedScopes: string[] = [];
-  let missingScopes: string[] = [];
+  let adAccountsFetchError: string | null = null;
+  let adAccountsFetchSanitized: unknown = null;
   try {
     const meUrl = new URL(`${metaGraphBase()}/me`);
     meUrl.searchParams.set('fields', 'id,name,client_business_id');
@@ -214,20 +367,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       return errorRedirect(req, 'me_failed');
     }
 
-    // Polish-31.0.85 (Issue 7): read the ACTUAL granted scopes rather
-    // than trusting the config_id. Meta only grants what the user
-    // approved; a scope we need but they declined has to be surfaced
-    // as a reconnect prompt, not silently stored as "granted".
-    const permUrl = new URL(`${metaGraphBase()}/me/permissions`);
-    permUrl.searchParams.set('access_token', accessToken);
-    permUrl.searchParams.set('appsecret_proof', proof);
-    const permRes = await fetch(permUrl.toString(), { cache: 'no-store' });
-    const permBody = (await permRes.json().catch(() => ({}))) as PermissionsResponse;
-    grantedScopes = (permBody.data ?? [])
-      .filter((p) => p.status === 'granted')
-      .map((p) => p.permission);
-    missingScopes = REQUIRED_SCOPES.filter((s) => !grantedScopes.includes(s));
-
+    // Polish-31.0.86: robust /me/adaccounts error handling.
     const aaUrl = new URL(`${metaGraphBase()}/me/adaccounts`);
     aaUrl.searchParams.set(
       'fields',
@@ -237,13 +377,52 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     aaUrl.searchParams.set('access_token', accessToken);
     aaUrl.searchParams.set('appsecret_proof', proof);
     const aaRes = await fetch(aaUrl.toString(), { cache: 'no-store' });
-    const aaBody = (await aaRes.json().catch(() => ({}))) as AdAccountsResponse;
-    // Polish-31.0.85 (Issue 7): only keep ad accounts where the user
-    // has the ADVERTISE task. Without it, launches fail server-side
-    // with Meta's generic "not permitted" — better to hide the row.
-    adAccounts = (aaBody.data ?? [])
-      .map(normalizeAdAccount)
-      .filter((a) => (a.tasks ?? []).includes('ADVERTISE'));
+    const aaBody = (await aaRes.json().catch(() => ({}))) as AdAccountsResponseShape;
+
+    if (!aaRes.ok || aaBody.error) {
+      adAccountsFetchError = 'adaccounts_fetch_failed';
+      adAccountsFetchSanitized = {
+        http_status: aaRes.status,
+        error_code: aaBody.error?.code ?? null,
+        error_type: aaBody.error?.type ?? null,
+        error_message: aaBody.error?.message ?? null,
+      };
+    } else if (!Array.isArray(aaBody.data)) {
+      // 200 OK but body shape is unexpected — treat as fetch failure.
+      adAccountsFetchError = 'adaccounts_fetch_failed';
+      adAccountsFetchSanitized = {
+        http_status: aaRes.status,
+        reason: 'missing_data_array',
+      };
+    } else {
+      // Cross-check against granular_scopes[ads_management].target_ids.
+      const adsManagementTargets = new Set(
+        granularScopes.find((g) => g.scope === 'ads_management')?.target_ids ?? [],
+      );
+      const adsReadTargets = new Set(
+        granularScopes.find((g) => g.scope === 'ads_read')?.target_ids ?? [],
+      );
+
+      const allAccounts = aaBody.data.map(normalizeAdAccount);
+
+      // Warn (not block) when /me/adaccounts returns an account that
+      // isn't in any granular_scope target list — Meta sometimes rolls
+      // out these feeds inconsistently.
+      for (const acct of allAccounts) {
+        if (!adsManagementTargets.has(acct.id) && !adsReadTargets.has(acct.id)) {
+          await logAuditEvent({
+            userId: user.id,
+            eventType: 'meta_fb_login_business_adaccount_not_in_granular',
+            eventData: { ad_account_id: acct.id },
+          });
+        }
+      }
+
+      // Final filter: present in /me/adaccounts AND in
+      // granular_scopes[ads_management].target_ids. The task is what
+      // actually determines whether we can launch on the account.
+      adAccounts = allAccounts.filter((a) => adsManagementTargets.has(a.id));
+    }
   } catch (err) {
     await logAuditEvent({
       userId: user.id,
@@ -252,6 +431,27 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     });
     return errorRedirect(req, 'metadata_failed');
   }
+
+  if (adAccountsFetchError) {
+    await logAuditEvent({
+      userId: user.id,
+      eventType: 'meta_fb_login_business_adaccounts_fetch_failed',
+      eventData: {
+        sanitized_response: sanitizeMetaResponse(adAccountsFetchSanitized),
+      },
+    });
+    await markConnectionRevoked({ userId: user.id, revokeReason: 'adaccounts_fetch_failed' });
+    return errorRedirect(req, 'adaccounts_fetch_failed');
+  }
+
+  // Build the scopes_json snapshot that will land on the row.
+  const scopesSnapshot = {
+    scopes: grantedScopes,
+    granular_scopes: granularScopes,
+    token_type: debugData.type ?? 'UNKNOWN',
+    app_id: debugData.app_id ?? appId,
+    debug_token_at: new Date().toISOString(),
+  };
 
   // Encrypt + upsert.
   const encrypted = await encryptSecret(accessToken);
@@ -264,28 +464,28 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     columns: { id: true },
   });
 
-  // Polish-31.0.85 (Issue 7): if any required scope wasn't granted,
-  // mark the row revoked at write time so no launch can run against
-  // it. The UI redirect below surfaces the missing scopes to the user.
-  const scopesInsufficient = missingScopes.length > 0;
+  const noAdAccountsGranted = !scopesInsufficient && adAccounts.length === 0;
+  const shouldRevoke = scopesInsufficient || noAdAccountsGranted;
+  const revokeReason = scopesInsufficient
+    ? 'scopes_insufficient'
+    : noAdAccountsGranted
+      ? 'no_ad_accounts_granted'
+      : null;
+
   const commonCols = {
     accessTokenEncrypted: encrypted,
     fbUserId: meData.id ?? null,
     systemUserId: meData.id ?? null,
     clientBusinessId: meData.client_business_id ?? null,
-    // Polish-31.0.85 (Issue 7): record the ACTUAL granted scopes
-    // rather than the configured-list wishlist. Fallback to the
-    // expected list only when /me/permissions returned nothing.
-    scopesJson:
-      grantedScopes.length > 0 ? grantedScopes : ([...META_FB_LOGIN_BUSINESS_SCOPES] as string[]),
+    scopesJson: scopesSnapshot,
     adAccountsJson: adAccounts,
     connectionMethod: 'fb_login_business' as const,
-    status: (scopesInsufficient ? 'revoked' : 'pending') as 'revoked' | 'pending',
+    status: (shouldRevoke ? 'revoked' : 'pending') as 'revoked' | 'pending',
     tokenExpiresAt: null,
     lastVerifiedAt: now,
-    lastValidAt: scopesInsufficient ? null : now,
-    revokedAt: scopesInsufficient ? now : null,
-    revokeReason: scopesInsufficient ? 'scopes_insufficient' : null,
+    lastValidAt: shouldRevoke ? null : now,
+    revokedAt: shouldRevoke ? now : null,
+    revokeReason,
   };
 
   let connectionId: string;
@@ -307,25 +507,42 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     userId: user.id,
     eventType: scopesInsufficient
       ? 'meta_fb_login_business_scopes_insufficient'
-      : 'meta_fb_login_business_connected',
+      : noAdAccountsGranted
+        ? 'meta_fb_login_business_no_ad_accounts'
+        : 'meta_fb_login_business_connected',
     eventData: {
       fb_user_id: meData.id ?? null,
       client_business_id: meData.client_business_id ?? null,
       ad_account_count: adAccounts.length,
       granted_scopes: grantedScopes,
       missing_scopes: missingScopes,
+      token_type: debugData.type ?? null,
       // Intentionally NOT logging the token itself.
     },
   });
 
-  // Polish-31.0.85 (Issue 7): redirect to the Meta tab with an
-  // actionable error when required scopes are missing. The row is
-  // already revoked above so no launcher can pick it up.
   if (scopesInsufficient) {
     const errUrl = new URL('/settings/connections', req.url);
     errUrl.searchParams.set('tab', 'meta');
-    errUrl.searchParams.set('error', 'insufficient_permissions');
+    errUrl.searchParams.set('error', 'scopes_insufficient');
     errUrl.searchParams.set('missing', missingScopes.join(','));
+    const res = NextResponse.redirect(errUrl);
+    res.cookies.set({
+      name: STATE_COOKIE_NAME,
+      value: '',
+      path: '/',
+      maxAge: 0,
+      secure: true,
+      httpOnly: true,
+      sameSite: 'lax',
+    });
+    return res;
+  }
+
+  if (noAdAccountsGranted) {
+    const errUrl = new URL('/settings/connections', req.url);
+    errUrl.searchParams.set('tab', 'meta');
+    errUrl.searchParams.set('error', 'no_ad_accounts');
     const res = NextResponse.redirect(errUrl);
     res.cookies.set({
       name: STATE_COOKIE_NAME,

@@ -175,11 +175,23 @@ async function MetaTab({ userId, oauthError }: { userId: string; oauthError?: st
       // badges + the "last activity" row in the summary card.
       adAccountsJson: true,
       lastValidAt: true,
+      // Polish-31.0.86: used to gate the Connected summary — a revoked
+      // row must never render as connected.
+      revokedAt: true,
+      revokeReason: true,
     },
   });
 
-  if (!conn) {
-    return <MetaTokenPasteForm oauthEnabled={oauthEnabled} oauthError={oauthError ?? null} />;
+  // Polish-31.0.86: a revoked row must NEVER render as "Connected".
+  // Treat it the same as a never-connected state and surface the
+  // specific revoke_reason via the error banner on the connect form.
+  if (!conn || conn.revokedAt) {
+    return (
+      <MetaTokenPasteForm
+        oauthEnabled={oauthEnabled}
+        oauthError={oauthError ?? conn?.revokeReason ?? null}
+      />
+    );
   }
 
   const missingMetadata =

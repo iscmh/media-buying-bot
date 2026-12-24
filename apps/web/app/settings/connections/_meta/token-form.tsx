@@ -31,6 +31,55 @@ interface MetaTokenPasteFormProps {
   oauthError?: string | null;
 }
 
+/**
+ * Polish-31.0.86: human-readable copy for each OAuth error / revoke
+ * reason the callback or lifecycle events may send through the query
+ * param. Unknown codes fall through to a generic retry message.
+ */
+function explainOauthError(code: string): string {
+  if (code.startsWith('denied')) {
+    return 'You (or Meta) cancelled the consent screen. Try again, or use a paste-token path below.';
+  }
+  switch (code) {
+    case 'state_mismatch':
+    case 'invalid_state':
+      return 'Session mismatch — your browser cookie for the OAuth flow expired or was blocked. Try again from a normal (non-incognito) tab.';
+    case 'not_configured':
+      return "This deploy doesn't have META_APP_ID / META_APP_SECRET set. Use a paste-token path below.";
+    case 'scopes_insufficient':
+    case 'insufficient_permissions':
+      return "Facebook didn't grant the required permissions (ads_management, business_management). Click Connect again and ensure both are approved during consent.";
+    case 'no_ad_accounts':
+    case 'no_ad_accounts_granted':
+      return 'Facebook connected successfully but no ad accounts were selected. Click Connect again and choose at least one ad account to manage.';
+    case 'adaccounts_fetch_failed':
+      return "We couldn't read your ad accounts from Facebook. This is usually a temporary API issue — please try again. If it persists, verify your Business Manager has active ad accounts.";
+    case 'wrong_app_id':
+      return 'The connection returned a token from a different Meta app. Please contact support.';
+    case 'token_invalid':
+      return 'Facebook returned an invalid token. Please try connecting again.';
+    case 'token_validation_failed':
+    case 'debug_token_call_failed':
+      return "We couldn't verify the token with Facebook. Please try again.";
+    case 'meta_deauthorize_webhook':
+      return 'You removed Ads Bot from your Meta Business Settings. Reconnect to resume automation.';
+    case 'meta_data_deletion':
+      return 'Your Meta Platform Data was deleted per your request. Reconnect to start fresh.';
+    case 'invalid_token':
+      return 'Your token expired or was invalidated. Please reconnect.';
+    case 'security_rotation_31_0_85':
+      return 'We rotated your connection as part of a security update. Please reconnect.';
+    case 'me_failed':
+    case 'metadata_failed':
+      return "We couldn't read your account info from Facebook. Please try again.";
+    case 'network_error':
+    case 'code_exchange_failed':
+      return 'The handshake with Facebook failed. Please try again.';
+    default:
+      return 'Try again, or fall back to one of the paste-token paths below.';
+  }
+}
+
 export function MetaTokenPasteForm({
   oauthEnabled = false,
   oauthError = null,
@@ -70,22 +119,14 @@ export function MetaTokenPasteForm({
         </p>
       </header>
 
-      {oauthError && (
+      {oauthError && oauthError !== 'user_disconnect' && (
         <section
           className="border-[color:var(--accent-negative)]/40 bg-[color:var(--accent-negative)]/5 mb-6 rounded-md border p-4 text-sm leading-relaxed"
           role="note"
         >
-          <p className="text-fg font-semibold">Meta login didn&apos;t complete</p>
+          <p className="text-fg font-semibold">Meta connection needs attention</p>
           <p className="text-fg-muted mt-1 font-mono text-xs">Reason: {oauthError}</p>
-          <p className="text-fg-muted mt-2">
-            {oauthError.startsWith('denied')
-              ? 'You (or Meta) cancelled the consent screen. Try again, or use a paste-token path below.'
-              : oauthError === 'state_mismatch'
-                ? 'Session mismatch — your browser cookie for the OAuth flow expired or was blocked. Try again from a normal (non-incognito) tab.'
-                : oauthError === 'not_configured'
-                  ? "This deploy doesn't have META_APP_ID / META_APP_SECRET set. Use a paste-token path below."
-                  : 'Try again, or fall back to one of the paste-token paths below.'}
-          </p>
+          <p className="text-fg-muted mt-2">{explainOauthError(oauthError)}</p>
         </section>
       )}
 

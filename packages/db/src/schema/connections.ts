@@ -94,8 +94,11 @@ export const metaConnections = pgTable('meta_connections', {
   // client_business_id: the business the BISU token is scoped to.
   // system_user_id: the Meta system_user id (used by deauthorize webhook
   // lookup — Meta's payload carries the user id that revoked).
-  // scopes_json: array of granted scopes captured at connect time
-  // (e.g. ["ads_management","ads_read","business_management"]).
+  // scopes_json: Polish-31.0.86 — now the full debug_token snapshot
+  // {scopes, granular_scopes, token_type, app_id, debug_token_at}.
+  // Pre-0.86 rows may still contain the legacy shape (string[] of
+  // granted scopes); readers should accept both. See
+  // apps/web/lib/meta/scopes-json.ts for the normalization helper.
   // ad_accounts_json: array of ad-account summaries from /me/adaccounts
   // with tasks[] so the UI can render ADVERTISE / ANALYZE badges.
   // revoked_at / revoke_reason: set by /api/meta/deauthorize,
@@ -103,7 +106,16 @@ export const metaConnections = pgTable('meta_connections', {
   // last_valid_at: bumped by callMeta on every successful Graph call.
   clientBusinessId: text('client_business_id'),
   systemUserId: text('system_user_id'),
-  scopesJson: jsonb('scopes_json').$type<string[]>(),
+  scopesJson: jsonb('scopes_json').$type<
+    | string[]
+    | {
+        scopes: string[];
+        granular_scopes?: Array<{ scope: string; target_ids: string[] }>;
+        token_type?: string;
+        app_id?: string;
+        debug_token_at?: string;
+      }
+  >(),
   adAccountsJson: jsonb('ad_accounts_json').$type<
     Array<{
       id: string;

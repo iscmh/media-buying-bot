@@ -1,3 +1,4 @@
+import { NonRetriableError } from 'inngest';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import {
   createAd,
@@ -70,6 +71,47 @@ import { sendTelegramAlert } from '../telegram-notify';
  */
 
 const CONCURRENCY = 3;
+
+/**
+ * Polish-31.0.86: normalize the scopes_json jsonb on meta_connections
+ * so the launcher scope guard can read a stable shape across both
+ * legacy (string[]) and 0.86+ (debug_token snapshot) rows.
+ */
+function normalizeScopesJson(raw: unknown): {
+  scopes: string[];
+  granular_scopes: Array<{ scope: string; target_ids: string[] }>;
+} {
+  if (Array.isArray(raw)) {
+    return {
+      scopes: raw.filter((s): s is string => typeof s === 'string'),
+      granular_scopes: [],
+    };
+  }
+  if (raw && typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>;
+    const scopes = Array.isArray(obj['scopes'])
+      ? (obj['scopes'] as unknown[]).filter((s): s is string => typeof s === 'string')
+      : [];
+    const granularRaw = Array.isArray(obj['granular_scopes'])
+      ? (obj['granular_scopes'] as unknown[])
+      : [];
+    const granular_scopes = granularRaw.flatMap((g) => {
+      if (!g || typeof g !== 'object') return [];
+      const entry = g as Record<string, unknown>;
+      const scope = entry['scope'];
+      const targets = entry['target_ids'];
+      if (typeof scope !== 'string' || !Array.isArray(targets)) return [];
+      return [
+        {
+          scope,
+          target_ids: targets.filter((t): t is string => typeof t === 'string'),
+        },
+      ];
+    });
+    return { scopes, granular_scopes };
+  }
+  return { scopes: [], granular_scopes: [] };
+}
 
 /**
  * Polish-31.0.85 (Issue 1): fetch + decrypt a Meta access token for
@@ -170,9 +212,49 @@ export const metaAdLauncher = inngest.createFunction(
           // USD→minor-units conversion inside createAdSet.
           accountCurrency: true,
           minDailyBudgetMinor: true,
+          // Polish-31.0.86: scope precheck reads the debug_token snapshot
+          // persisted on the row by the OAuth callback.
+          scopesJson: true,
         },
       });
       const adAccountId = metaConn?.adAccountIds?.[0];
+
+      // Polish-31.0.86 (FIX 5): scope guard for fb_login_business
+      // connections. We never bypass permission validation — if the
+      // stored scopes_json doesn't carry both ads_management and
+      // business_management, or the target ad account isn't in the
+      // ads_management granular target_ids, refuse the launch with a
+      // NonRetriableError so the operator gets a clear reconnect
+      // prompt instead of a silent Meta refusal.
+      if (
+        effective === 'live' &&
+        metaConn?.connectionMethod === 'fb_login_business' &&
+        adAccountId
+      ) {
+        const snapshot = normalizeScopesJson(metaConn.scopesJson);
+        const required = ['ads_management', 'business_management'] as const;
+        const missing = required.filter((s) => !snapshot.scopes.includes(s));
+        if (missing.length > 0) {
+          throw new NonRetriableError(
+            `Ad launch blocked: required permissions not granted on this Meta connection. Reconnect and grant ads_management. Missing: ${missing.join(
+              ', ',
+            )}`,
+          );
+        }
+        const adsManagementGranular = snapshot.granular_scopes.find(
+          (g) => g.scope === 'ads_management',
+        );
+        const accountGranted = adsManagementGranular?.target_ids.includes(adAccountId);
+        // If granular_scopes is empty we accept the launch — pre-0.86
+        // rows never persisted granular shape, and Meta sometimes omits
+        // it even on fresh BISU tokens. The scope-array check above is
+        // the hard gate.
+        if (adsManagementGranular && !accountGranted) {
+          throw new NonRetriableError(
+            `Ad launch blocked: required permissions not granted on this Meta connection. Reconnect and grant ads_management for ad account ${adAccountId}.`,
+          );
+        }
+      }
 
       // Polish-31.0.85 (Issue 1): we no longer return the decrypted
       // access token from this step. Validate presence here (so live
