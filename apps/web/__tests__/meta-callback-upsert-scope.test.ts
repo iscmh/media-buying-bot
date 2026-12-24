@@ -32,15 +32,15 @@ describe('Polish-31.0.87: callback upsert is scoped to the BISU identity triple'
   it('no residual userId-only lookup on meta_connections in the callback route', () => {
     // The pre-0.87 callback did:
     //   where: and(eq(userId, user.id), isNull(deletedAt))
-    // That pattern must be gone. We allow connection_method + systemUserId
-    // multi-clauses to appear.
+    // That pattern must be gone. Polish-31.0.88 adds a second helper
+    // for the USER-OAuth path that scopes by (userId, connectionMethod,
+    // fbUserId) — accept either systemUserId (BISU) or fbUserId
+    // (USER-OAuth), always paired with connectionMethod.
     const andClauses = SRC.match(/db\.query\.metaConnections\.findFirst\(\{[\s\S]*?\}\)/g) ?? [];
     for (const clause of andClauses) {
       if (clause.includes('metaConnections.userId')) {
-        // If we query by userId it must be paired with
-        // connectionMethod + systemUserId.
         expect(clause).toMatch(/metaConnections\.connectionMethod/);
-        expect(clause).toMatch(/metaConnections\.systemUserId/);
+        expect(clause).toMatch(/metaConnections\.systemUserId|metaConnections\.fbUserId/);
       }
     }
   });

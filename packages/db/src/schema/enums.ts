@@ -15,6 +15,14 @@ export const connectionMethodEnum = pgEnum('connection_method', [
   // Polish-31.0.83: legacy GraphAPI Explorer / personal USER token
   // paste. Kept as fallback; retained for existing rows.
   'manual_user_token',
+  // Polish-31.0.88: config_id-driven USER-token OAuth, kept alongside
+  // BISU for pre-App-Review testing. BISU in Development Mode only
+  // grants public_profile regardless of the Business configuration —
+  // that's a Meta-side limit. The USER config grants the full
+  // ads_management/ads_read/business_management set and /me/adaccounts
+  // works. Allowlist-gated and deliberately NOT the default; the flip
+  // back to BISU is a one-line env change post-review.
+  'fb_login_user_oauth',
 ]);
 
 export const connectionStatusEnum = pgEnum('connection_status', [

@@ -229,9 +229,28 @@ export const metaAdLauncher = inngest.createFunction(
           // Polish-31.0.86: scope precheck reads the debug_token snapshot
           // persisted on the row by the OAuth callback.
           scopesJson: true,
+          // Polish-31.0.88 (FIX 7): expiry gate.
+          tokenExpiresAt: true,
+          // Polish-31.0.88 (FIX 9): USER-OAuth needs the discovered-set
+          // check on top of scopes.
+          adAccountsJson: true,
         },
       });
       const adAccountId = metaConn?.adAccountIds?.[0];
+
+      // Polish-31.0.88 (FIX 7): expired-token gate. A connection whose
+      // token_expires_at is in the past — or within one hour of now —
+      // must refuse the launch with a NonRetriableError so the operator
+      // reconnects before any Meta call fails.
+      if (
+        effective === 'live' &&
+        metaConn?.tokenExpiresAt instanceof Date &&
+        metaConn.tokenExpiresAt.getTime() - Date.now() <= 60 * 60 * 1000
+      ) {
+        throw new NonRetriableError(
+          `Ad launch blocked: Meta token expired or imminently expiring. Reconnect at /settings/connections?tab=meta before launching. Expires at ${metaConn.tokenExpiresAt.toISOString()}.`,
+        );
+      }
 
       // Polish-31.0.86 (FIX 5): scope guard for fb_login_business
       // connections. We never bypass permission validation — if the
@@ -288,6 +307,64 @@ export const metaAdLauncher = inngest.createFunction(
         if (adsManagementGranular && !accountGranted) {
           throw new NonRetriableError(
             `Ad launch blocked: required permissions not granted on this Meta connection. Reconnect and grant ads_management for ad account ${adAccountId}.`,
+          );
+        }
+      }
+
+      // Polish-31.0.88 (FIX 9): USER-OAuth scope gate. USER tokens
+      // don't carry granular_scopes, so we validate (a) the flat
+      // scopes array and (b) that the target account was BOTH
+      // discovered (ad_accounts_json) AND explicitly selected
+      // (ad_account_ids). Separate code path — do not reuse the
+      // granular check from BISU.
+      if (
+        effective === 'live' &&
+        metaConn?.connectionMethod === 'fb_login_user_oauth' &&
+        adAccountId
+      ) {
+        const snapshot = normalizeScopesJson(metaConn.scopesJson);
+        const required = ['ads_management', 'business_management'] as const;
+        const missing = required.filter((s) => !snapshot.scopes.includes(s));
+        if (missing.length > 0) {
+          throw new NonRetriableError(
+            `Ad launch blocked: required permissions not granted on this Meta USER connection. Reconnect and grant: ${missing.join(
+              ', ',
+            )}`,
+          );
+        }
+        let normalizedAccount: string;
+        try {
+          normalizedAccount = normalizeAdAccountId(adAccountId);
+        } catch {
+          throw new NonRetriableError(
+            `Ad launch blocked: stored ad account id has an unexpected shape: ${adAccountId}`,
+          );
+        }
+        const discoveredIds = Array.isArray(metaConn.adAccountsJson)
+          ? metaConn.adAccountsJson.flatMap((aa) => {
+              if (!aa || typeof aa.id !== 'string') return [];
+              try {
+                return [normalizeAdAccountId(aa.id)];
+              } catch {
+                return [];
+              }
+            })
+          : [];
+        if (!discoveredIds.includes(normalizedAccount)) {
+          throw new NonRetriableError(
+            `Ad launch blocked: target ad account ${adAccountId} is not in the discovered set for this Meta USER connection. Reconnect to refresh the ad-account list.`,
+          );
+        }
+        const authorizedIds = (metaConn.adAccountIds ?? []).flatMap((id) => {
+          try {
+            return [normalizeAdAccountId(id)];
+          } catch {
+            return [];
+          }
+        });
+        if (!authorizedIds.includes(normalizedAccount)) {
+          throw new NonRetriableError(
+            `Ad launch blocked: target ad account ${adAccountId} is not in the explicitly authorized set for this Meta USER connection. Pick it in Settings → Connections → Meta.`,
           );
         }
       }

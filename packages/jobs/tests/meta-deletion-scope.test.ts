@@ -16,9 +16,13 @@ import { describe, expect, it } from 'vitest';
 const SRC = readFileSync(resolve(__dirname, '../src/functions/meta-data-deletion.ts'), 'utf8');
 
 describe('Polish-31.0.85: meta-data-deletion sibling awareness', () => {
-  it('checks for a sibling non-fb_login_business active connection', () => {
+  it('checks for a sibling non-fb_login_business / non-fb_login_user_oauth active connection', () => {
     expect(SRC).toMatch(/check-siblings-/);
-    expect(SRC).toMatch(/ne\(schema\.metaConnections\.connectionMethod, 'fb_login_business'\)/);
+    // Polish-31.0.88: both OAuth paths are OUR tokens. Siblings are
+    // defined as rows whose method is NEITHER — a notInArray of both.
+    expect(SRC).toMatch(/notInArray\(\s*schema\.metaConnections\.connectionMethod,/);
+    expect(SRC).toMatch(/'fb_login_business'/);
+    expect(SRC).toMatch(/'fb_login_user_oauth'/);
   });
 
   it('declares a limited_ambiguous scope path that skips Meta-derived tables', () => {

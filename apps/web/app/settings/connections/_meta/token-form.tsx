@@ -29,6 +29,12 @@ function VerifyButton() {
 interface MetaTokenPasteFormProps {
   oauthEnabled?: boolean;
   oauthError?: string | null;
+  // Polish-31.0.88: when true, show the pre-App-Review USER OAuth
+  // button + banner in place of (or beside) the standard BISU button.
+  // Server-side resolved — the operator's allowlist + env flags
+  // decide, not the client.
+  userModeEnabled?: boolean;
+  userModeIsDefault?: boolean;
 }
 
 /**
@@ -83,6 +89,8 @@ function explainOauthError(code: string): string {
 export function MetaTokenPasteForm({
   oauthEnabled = false,
   oauthError = null,
+  userModeEnabled = false,
+  userModeIsDefault = false,
 }: MetaTokenPasteFormProps = {}) {
   const [showAdvanced, setShowAdvanced] = React.useState(false);
   const [reveal, setReveal] = React.useState(false);
@@ -138,18 +146,45 @@ export function MetaTokenPasteForm({
           below. */}
       {oauthEnabled && (
         <section className="bg-card mb-6 space-y-3 rounded-lg border p-6 text-sm leading-relaxed">
-          <h2 className="text-base font-semibold">Connect with Facebook</h2>
+          {userModeEnabled && userModeIsDefault && (
+            <div className="border-[color:var(--accent-warning)]/40 bg-[color:var(--accent-warning)]/5 text-fg mb-2 rounded-md border p-3 text-xs leading-relaxed">
+              <p className="font-semibold">You&apos;re using pre-App-Review test mode</p>
+              <p className="text-fg-muted mt-1">
+                This deploy is configured to use a USER Access Token OAuth config while the Meta app
+                is pending App Review. It&apos;ll be replaced with the Business Login (BISU) once
+                review is complete.
+              </p>
+            </div>
+          )}
+
+          <h2 className="text-base font-semibold">
+            {userModeIsDefault ? 'Connect with Facebook (test mode)' : 'Connect with Facebook'}
+          </h2>
           <p className="text-fg-muted">
-            Click below to grant Ads Bot access to your Business Manager and ad accounts. Meta shows
-            the standard consent screen; we receive a non-expiring Business Integration System User
-            token and store it encrypted.
+            {userModeIsDefault
+              ? 'Grant Ads Bot access to your ad accounts. Meta shows the standard consent screen; we receive a USER Access Token (long-lived, ~60 days) and store it encrypted. Pre-App-Review path — the Business Integration flow replaces this after review.'
+              : 'Click below to grant Ads Bot access to your Business Manager and ad accounts. Meta shows the standard consent screen; we receive a non-expiring Business Integration System User token and store it encrypted.'}
           </p>
-          <a
-            href="/api/meta/connect"
-            className="inline-flex h-11 items-center justify-center rounded-md bg-[#1877F2] px-5 text-sm font-semibold text-white shadow-sm hover:bg-[#166fe0]"
-          >
-            Connect with Facebook
-          </a>
+          <div className="flex flex-wrap gap-2">
+            <a
+              href={userModeIsDefault ? '/api/meta/connect?mode=user' : '/api/meta/connect'}
+              className="inline-flex h-11 items-center justify-center rounded-md bg-[#1877F2] px-5 text-sm font-semibold text-white shadow-sm hover:bg-[#166fe0]"
+            >
+              {userModeIsDefault ? 'Connect with Facebook (test mode)' : 'Connect with Facebook'}
+            </a>
+            {/* Polish-31.0.88: when the operator is allowlisted but the
+                deploy default is BISU, offer the test-mode button as an
+                opt-in alongside the standard one. When the default is
+                already USER, the primary button is already test mode. */}
+            {userModeEnabled && !userModeIsDefault && (
+              <a
+                href="/api/meta/connect?mode=user"
+                className="border-border-subtle text-fg hover:border-border inline-flex h-11 items-center justify-center rounded-md border px-5 text-sm font-semibold"
+              >
+                Connect with Facebook (test mode)
+              </a>
+            )}
+          </div>
           <p className="text-fg-subtle text-xs">
             You can revoke this connection at any time from{' '}
             <a

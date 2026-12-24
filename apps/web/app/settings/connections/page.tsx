@@ -1,7 +1,12 @@
 import Link from 'next/link';
 import { and, eq, isNull } from 'drizzle-orm';
 import { getDb, getTelegramPreferences, schema } from '@mbb/db';
-import { TOOL_PROVIDER_META, type ToolProviderName } from '@mbb/shared';
+import {
+  isUserIdInMetaUserOauthAllowlist,
+  metaLoginMode,
+  TOOL_PROVIDER_META,
+  type ToolProviderName,
+} from '@mbb/shared';
 import { AppShell } from '@/components/shell/app-shell';
 import { BetaBanner } from '@/components/shell/beta-banner';
 import { PageHeader } from '@/components/shell/page-header';
@@ -158,6 +163,13 @@ async function MetaTab({ userId, oauthError }: { userId: string; oauthError?: st
   // component can't reach into env; only the boolean crosses the
   // boundary.
   const oauthEnabled = Boolean(process.env['META_APP_ID'] && process.env['META_APP_SECRET']);
+  // Polish-31.0.88: USER-OAuth is server-gated by both the allowlist
+  // (which includes the current user) AND env flags. userModeIsDefault
+  // controls whether the primary button is the test-mode one; when
+  // false but userModeEnabled true, a secondary opt-in button renders.
+  const userIsAllowlisted = isUserIdInMetaUserOauthAllowlist(userId);
+  const userModeIsDefault = userIsAllowlisted && metaLoginMode() === 'user';
+  const userModeEnabled = userIsAllowlisted;
   const db = getDb();
   const conn = await db.query.metaConnections.findFirst({
     where: and(eq(schema.metaConnections.userId, userId), isNull(schema.metaConnections.deletedAt)),
@@ -190,6 +202,8 @@ async function MetaTab({ userId, oauthError }: { userId: string; oauthError?: st
       <MetaTokenPasteForm
         oauthEnabled={oauthEnabled}
         oauthError={oauthError ?? conn?.revokeReason ?? null}
+        userModeEnabled={userModeEnabled}
+        userModeIsDefault={userModeIsDefault}
       />
     );
   }

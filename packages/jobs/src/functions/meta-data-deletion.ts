@@ -1,4 +1,4 @@
-import { and, eq, isNull, ne } from 'drizzle-orm';
+import { and, eq, inArray, isNull, notInArray } from 'drizzle-orm';
 import { getDb, logAuditEvent, schema } from '@mbb/db';
 import { inngest } from '../client';
 
@@ -57,26 +57,36 @@ export const metaDataDeletion = inngest.createFunction(
     const { metaUserId, confirmationCode } = event.data;
     const db = getDb();
 
-    // 1. Find BISU connections matching the Meta user. Excludes
-    //    legacy manual-paste rows (we can't speak for those) and
-    //    already-deleted rows.
-    const matches = await step.run('find-matching-bisu-connections', async () =>
+    // 1. Find connections our app issued that match the Meta user —
+    //    Polish-31.0.88 (FIX 8): BOTH BISU and USER-OAuth rows, since
+    //    both are issued under our app and the webhook verified with
+    //    our secret. Excludes legacy manual-paste rows.
+    const matches = await step.run('find-matching-connections', async () =>
       db
         .select({
           id: schema.metaConnections.id,
           userId: schema.metaConnections.userId,
           systemUserId: schema.metaConnections.systemUserId,
           fbUserId: schema.metaConnections.fbUserId,
+          connectionMethod: schema.metaConnections.connectionMethod,
         })
         .from(schema.metaConnections)
         .where(
           and(
-            eq(schema.metaConnections.connectionMethod, 'fb_login_business'),
+            inArray(schema.metaConnections.connectionMethod, [
+              'fb_login_business',
+              'fb_login_user_oauth',
+            ]),
             isNull(schema.metaConnections.deletedAt),
           ),
         )
         .then((rows) =>
-          rows.filter((r) => r.systemUserId === metaUserId || r.fbUserId === metaUserId),
+          rows.filter((r) => {
+            if (r.connectionMethod === 'fb_login_business') {
+              return r.systemUserId === metaUserId || r.fbUserId === metaUserId;
+            }
+            return r.fbUserId === metaUserId;
+          }),
         ),
     );
 
@@ -91,7 +101,7 @@ export const metaDataDeletion = inngest.createFunction(
           .set({
             completionStatus: 'identity_unresolved',
             completedAt: new Date(),
-            notes: 'no matching fb_login_business connection',
+            notes: 'no matching fb_login_business / fb_login_user_oauth connection',
           })
           .where(eq(schema.metaDeletionRequests.confirmationCode, confirmationCode));
         await logAuditEvent({
@@ -121,19 +131,25 @@ export const metaDataDeletion = inngest.createFunction(
       // over-reach — we can only safely hard-delete the BISU row
       // itself and leave the Meta-derived data to a future, FK-scoped
       // cascade. Schema gap tracked in the Polish-31.0.85 report.
-      const siblingNonBisu = await step.run(`check-siblings-${row.id}`, async () =>
+      // Polish-31.0.88 (FIX 8): a sibling is one that this webhook
+      // doesn't speak for (not fb_login_business and not
+      // fb_login_user_oauth). Both OAuth paths are ours; manual +
+      // BYOK rows are not and over-reach risk is only there.
+      const siblingNonOurs = await step.run(`check-siblings-${row.id}`, async () =>
         db.query.metaConnections.findFirst({
           where: and(
             eq(schema.metaConnections.userId, row.userId),
-            ne(schema.metaConnections.id, row.id),
-            ne(schema.metaConnections.connectionMethod, 'fb_login_business'),
+            notInArray(schema.metaConnections.connectionMethod, [
+              'fb_login_business',
+              'fb_login_user_oauth',
+            ]),
             isNull(schema.metaConnections.deletedAt),
             isNull(schema.metaConnections.revokedAt),
           ),
           columns: { id: true, connectionMethod: true },
         }),
       );
-      const scope: 'full' | 'limited_ambiguous' = siblingNonBisu ? 'limited_ambiguous' : 'full';
+      const scope: 'full' | 'limited_ambiguous' = siblingNonOurs ? 'limited_ambiguous' : 'full';
 
       const summary = await step.run(`purge-${row.id}`, async () => {
         return db.transaction(async (tx) => {

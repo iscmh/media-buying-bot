@@ -7,6 +7,9 @@ import { metaDataDeletion } from './meta-data-deletion';
 // Polish-31.0.85 (Issue 6): nightly retry for failed deletion-webhook
 // enqueues.
 import { metaDeletionRetry } from './meta-deletion-retry';
+// Polish-31.0.88 (FIX 7): 6-hourly scan for meta_connections with
+// token_expires_at within the next 7 days; fires a Telegram ping.
+import { metaTokenExpiryMonitor } from './meta-token-expiry-monitor';
 import { generateStaticImageVariants } from './generate-static-image-variants';
 import { generateStaticOpenaiImageVariants } from './generate-static-openai-image-variants';
 import { generateStaticVariants } from './generate-static-variants';
@@ -80,4 +83,8 @@ export const functions = [
   metaDataDeletion,
   // Polish-31.0.85: retry cron for failed deletion-webhook enqueues.
   metaDeletionRetry,
+  // Polish-31.0.88: 6-hourly scan for Meta connections expiring within
+  // 7 days — fires a Telegram ping so the operator reconnects before
+  // Meta rejects the token mid-launch.
+  metaTokenExpiryMonitor,
 ];

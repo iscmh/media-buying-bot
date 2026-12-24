@@ -119,6 +119,10 @@ describe('Polish-31.0.84: /api/meta/deauthorize scoping', () => {
         userId: 'user-1',
         systemUserId: META_USER_ID,
         fbUserId: null,
+        // Polish-31.0.88: route now dispatches on connection_method,
+        // since both fb_login_business and fb_login_user_oauth rows
+        // come back from the widened query.
+        connectionMethod: 'fb_login_business',
       },
     ]);
     const signed = makeSignedRequest({ user_id: META_USER_ID }, APP_SECRET);

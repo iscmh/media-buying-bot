@@ -105,6 +105,22 @@ export const metaConnections = pgTable('meta_connections', {
   // /api/meta/disconnect, or auto-revoke on OAuthException.
   // last_valid_at: bumped by callMeta on every successful Graph call.
   clientBusinessId: text('client_business_id'),
+  // Polish-31.0.88 identity-disambiguation NOTE.
+  //
+  // For a `fb_login_business` BISU row, `systemUserId` holds the
+  // `debug_token.data.user_id` — which for BISU is a system user id.
+  // For a `fb_login_user_oauth` USER row, that same debug_token field
+  // is a human FB user id, and is written to `fbUserId`; `systemUserId`
+  // is left null on USER rows (never populated with a human id).
+  //
+  // Readers that look up identity MUST consult:
+  //   - `systemUserId` only when `connectionMethod === 'fb_login_business'`
+  //   - `fbUserId` when `connectionMethod` is `fb_login_user_oauth` or
+  //     one of the manual/BYOK variants
+  //
+  // A future additive migration can promote this to an explicit
+  // `bisu_user_id` column + a NOT NULL `token_expires_at_authoritative`
+  // mirror of the token lifetime — flagged in the Polish-31.0.88 report.
   systemUserId: text('system_user_id'),
   scopesJson: jsonb('scopes_json').$type<
     | string[]

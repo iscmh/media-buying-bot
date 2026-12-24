@@ -149,7 +149,15 @@ export async function callMeta(input: MetaCallInput): Promise<MetaCallResult> {
   const base = `https://graph.facebook.com/${apiVersion}${input.endpoint}`;
   const parsedUrl = new URL(base);
   const appSecret = process.env['META_APP_SECRET'];
-  const shouldAppendProof = input.connectionMethod === 'fb_login_business';
+  // Polish-31.0.88 (FIX 6): extend appsecret_proof scoping to USER-
+  // OAuth tokens. Both BISU and USER OAuth tokens are issued by OUR
+  // app, so the proof is computed with OUR secret and Meta expects
+  // it on both. Legacy BYOK/manual paths remain without proof — the
+  // token's originating app may not be ours and signing with our
+  // secret would produce a bogus proof.
+  const shouldAppendProof =
+    input.connectionMethod === 'fb_login_business' ||
+    input.connectionMethod === 'fb_login_user_oauth';
   if (shouldAppendProof && appSecret && input.accessToken) {
     const proof = createHmac('sha256', appSecret).update(input.accessToken).digest('hex');
     parsedUrl.searchParams.set('appsecret_proof', proof);
@@ -202,17 +210,20 @@ export async function callMeta(input: MetaCallInput): Promise<MetaCallResult> {
       await recordRateLimitHit({ userId: input.userId, errorCode: metaErrorCode! });
     }
 
-    // Polish-31.0.83 → Polish-31.0.84: on OAuthException / expired-token
+    // Polish-31.0.83 → Polish-31.0.88: on OAuthException / expired-token
     // codes (190, 102, 463, 467), auto-revoke the local connection.
     // Scoped to the same connection_method the failing call was issued
-    // under — a 190 on a BISU token revokes the BISU row, a 190 on a
-    // legacy manual token revokes the manual row, never both. Narrows
-    // the Polish-31.0.83 behavior that matched by userId alone.
+    // under. Polish-31.0.88 (FIX 7): detect the explicit "expired"
+    // signal (code 190 with /expired/i message OR subcode 463/467) and
+    // record `token_expired` as the revoke_reason instead of the
+    // generic `invalid_token`, so the reconnect banner can be specific.
     if (status >= 400 && status < 500 && isInvalidTokenError(metaErrorCode)) {
+      const expired = isExpiredTokenError(body, metaErrorCode);
       await markMetaConnectionInvalid(
         input.userId,
         metaErrorCode ?? null,
         input.connectionMethod ?? null,
+        expired ? 'token_expired' : 'invalid_token',
       );
     }
 
@@ -349,6 +360,24 @@ export async function handleMetaErrorResponse(
 }
 
 /**
+ * Polish-31.0.88 (FIX 7): distinguish "token expired" from the broader
+ * "invalid token" family. Meta signals expiry via:
+ *   - error.code 190 with a message mentioning "expired"
+ *   - error.error_subcode 463 (session has expired)
+ *   - error.error_subcode 467 (invalid access token)  — kept here per
+ *     the spec; message usually clarifies which variant fired
+ */
+export function isExpiredTokenError(body: unknown, errorCode: number | undefined): boolean {
+  if (errorCode !== 190 && errorCode !== 463 && errorCode !== 467) return false;
+  if (errorCode === 463 || errorCode === 467) return true;
+  if (!body || typeof body !== 'object') return false;
+  const err = (body as { error?: { message?: string; error_subcode?: number } }).error;
+  if (err?.error_subcode === 463 || err?.error_subcode === 467) return true;
+  if (typeof err?.message === 'string' && /expired/i.test(err.message)) return true;
+  return false;
+}
+
+/**
  * Polish-31.0.83: Meta's OAuthException family. 190 is the generic
  * "invalid or expired token" bucket; 102/463/467 are session-expired
  * variants. Any of these means the token can't be reused — revoke the
@@ -362,6 +391,7 @@ async function markMetaConnectionInvalid(
   userId: string,
   errorCode: number | null,
   connectionMethod: string | null,
+  revokeReason: 'invalid_token' | 'token_expired' = 'invalid_token',
 ): Promise<void> {
   try {
     const db = getDb();
@@ -385,6 +415,7 @@ async function markMetaConnectionInvalid(
               | 'byok'
               | 'oauth'
               | 'fb_login_business'
+              | 'fb_login_user_oauth'
               | 'manual_system_user_token'
               | 'manual_user_token',
           ),
@@ -394,7 +425,7 @@ async function markMetaConnectionInvalid(
       .update(schema.metaConnections)
       .set({
         revokedAt: now,
-        revokeReason: 'invalid_token',
+        revokeReason,
         status: 'error',
       })
       .where(where)
@@ -404,10 +435,11 @@ async function markMetaConnectionInvalid(
         userId,
         eventType: 'meta_connection_revoked',
         eventData: {
-          source: 'invalid_token_auto_revoke',
+          source: `${revokeReason}_auto_revoke`,
           meta_error_code: errorCode,
           connection_id: result[0]?.id ?? null,
           connection_method: connectionMethod,
+          revoke_reason: revokeReason,
         },
       });
     }
@@ -438,6 +470,7 @@ async function bumpMetaConnectionValid(
               | 'byok'
               | 'oauth'
               | 'fb_login_business'
+              | 'fb_login_user_oauth'
               | 'manual_system_user_token'
               | 'manual_user_token',
           ),

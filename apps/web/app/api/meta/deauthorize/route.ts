@@ -1,4 +1,4 @@
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { NextResponse, type NextRequest } from 'next/server';
 import { getDb, logAuditEvent, schema } from '@mbb/db';
 import { inngest } from '@mbb/jobs';
@@ -67,27 +67,37 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   const db = getDb();
   const now = new Date();
 
-  // Polish-31.0.84: filter by connection_method='fb_login_business' so
-  // this webhook (which verifies with OUR app secret) can only revoke
-  // rows our app actually issued. A legacy manually-pasted token that
-  // happens to share a Meta user id with a BISU row stays untouched —
-  // we don't have authority to deauth tokens issued by another app.
+  // Polish-31.0.84 → Polish-31.0.88 (FIX 8): the webhook verifies with
+  // OUR app secret, so it speaks for rows OUR app issued — both the
+  // BISU and the USER-OAuth methods. Identity uses:
+  //   - systemUserId for BISU rows (per the schema comment)
+  //   - fbUserId for USER-OAuth rows (debug_token.data.user_id is the
+  //     human FB user id for USER tokens)
+  // The signed_request's user_id is the FB user id in both cases.
   const matches = await db.query.metaConnections.findMany({
     where: and(
       isNull(schema.metaConnections.deletedAt),
       isNull(schema.metaConnections.revokedAt),
-      eq(schema.metaConnections.connectionMethod, 'fb_login_business'),
+      inArray(schema.metaConnections.connectionMethod, [
+        'fb_login_business',
+        'fb_login_user_oauth',
+      ]),
     ),
     columns: {
       id: true,
       userId: true,
       systemUserId: true,
       fbUserId: true,
+      connectionMethod: true,
     },
   });
-  const affected = matches.filter(
-    (m) => m.systemUserId === metaUserId || m.fbUserId === metaUserId,
-  );
+  const affected = matches.filter((m) => {
+    if (m.connectionMethod === 'fb_login_business') {
+      return m.systemUserId === metaUserId || m.fbUserId === metaUserId;
+    }
+    // fb_login_user_oauth: identity lives on fbUserId.
+    return m.fbUserId === metaUserId;
+  });
 
   // Operator visibility: no matches = legitimate webhook for a user that
   // never had a BISU row (or already revoked one). >1 matches = the same
