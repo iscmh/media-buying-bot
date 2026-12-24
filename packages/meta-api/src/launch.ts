@@ -3,6 +3,7 @@ import { logMetaApiCall } from '@mbb/db';
 import type { MetaOptimizationGoal, MetaPlacementType } from '@mbb/shared';
 import { checkBudgetMeetsMetaMinimum } from '@mbb/shared';
 import { callMeta } from './client';
+import { assertValidPlacementValues } from './placements';
 
 /**
  * Phase 4a → 4b: mock + real Meta launch CRUD.
@@ -387,6 +388,18 @@ export async function createAdSet(input: CreateAdSetInput): Promise<MetaCreateRe
   if (input.placementType === 'advantage_plus') {
     placementBits = {};
   } else {
+    // Polish-31.0.93: fail-closed assertion against the Meta Graph API
+    // v27.0 placement allowlist. Catches the user-facing "reels" bug
+    // (Meta error 100/1815433: `facebook_positions contains invalid
+    // value "reels"` — v27.0 wants `facebook_reels` on
+    // facebook_positions and `reels` only on instagram_positions)
+    // BEFORE the Meta HTTP call, with an actionable hint.
+    assertValidPlacementValues({
+      facebookPositions: input.facebookPositions,
+      instagramPositions: input.instagramPositions,
+      audienceNetworkPositions: input.audienceNetworkPositions,
+      messengerPositions: input.messengerPositions,
+    });
     const platforms = input.publisherPlatforms ?? ['facebook', 'instagram'];
     placementBits = {
       publisher_platforms: platforms,

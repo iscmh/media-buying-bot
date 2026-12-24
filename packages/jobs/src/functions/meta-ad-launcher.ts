@@ -1,5 +1,5 @@
 import { NonRetriableError } from 'inngest';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull } from 'drizzle-orm';
 import {
   createAd,
   createAdCreative,
@@ -784,7 +784,50 @@ export const metaAdLauncher = inngest.createFunction(
     // never becomes part of this step's persisted output. The step's
     // return value is only the MetaCreateResult — Meta object id,
     // error message, flags. No secrets.
+    //
+    // Polish-31.0.93: DB-level idempotency guard. Inngest's step.run
+    // cache memoizes within a single function invocation, so an
+    // ad-set failure that triggers an Inngest retry replays this
+    // step from cache and never re-calls Meta. The DB check here
+    // closes the across-invocation gap: if a prior invocation (same
+    // generationJobId, different event id) already created a real
+    // Meta campaign — because the launcher was dispatched twice, or
+    // because create-shared-campaign itself threw AFTER Meta
+    // accepted the call but before the step return (e.g. connection
+    // reset reading the HTTP response) — reuse that campaign id
+    // instead of creating a sibling duplicate. Scoped to live mode:
+    // dry_run_* ids are never reused since each mock invocation
+    // should get its own placeholder.
     const sharedCampaign = await step.run('create-shared-campaign', async () => {
+      if (effective === 'live') {
+        const db = getDb();
+        const prior = await db.query.launchedAds.findFirst({
+          where: and(
+            eq(schema.launchedAds.generationJobId, generationJobId),
+            eq(schema.launchedAds.userId, userId),
+            isNotNull(schema.launchedAds.metaCampaignId),
+          ),
+          columns: { metaCampaignId: true },
+          orderBy: [desc(schema.launchedAds.createdAt)],
+        });
+        if (prior?.metaCampaignId && !prior.metaCampaignId.startsWith('dry_run_')) {
+          await logAuditEvent({
+            userId,
+            eventType: 'meta_launcher_reused_campaign',
+            eventData: {
+              generation_job_id: generationJobId,
+              meta_campaign_id: prior.metaCampaignId,
+            },
+          });
+          return {
+            ok: true,
+            id: prior.metaCampaignId,
+            idKey: 'campaign_id' as const,
+            dryRun: false,
+            callerMode,
+          };
+        }
+      }
       const creds = await loadConnectionToken(ctx.connectionId);
       if (!creds) {
         return {
@@ -852,6 +895,60 @@ export const metaAdLauncher = inngest.createFunction(
             // closure; the local `creds` binding never crosses a
             // step.run boundary, so the plaintext token cannot land
             // in Inngest's step output history.
+            //
+            // Polish-31.0.93: DB-level idempotency. If this variant
+            // already launched successfully under this generationJob
+            // (status='active', has non-dry_run metaAdId), short-
+            // circuit without touching Meta. Partially-created rows
+            // (ad set only, no ad) are NOT reused — the retried launch
+            // creates a fresh ad set to avoid inheriting the broken
+            // one. The shared-campaign check above handles
+            // campaign-level dedup.
+            if (effective === 'live') {
+              const db = getDb();
+              const priorLaunch = await db.query.launchedAds.findFirst({
+                where: and(
+                  eq(schema.launchedAds.generatedCreativeId, variant.id),
+                  eq(schema.launchedAds.userId, userId),
+                  eq(schema.launchedAds.status, 'active'),
+                  isNotNull(schema.launchedAds.metaAdId),
+                ),
+                columns: {
+                  metaCampaignId: true,
+                  metaAdSetId: true,
+                  metaCreativeId: true,
+                  metaAdId: true,
+                },
+              });
+              if (
+                priorLaunch?.metaAdId &&
+                priorLaunch.metaAdSetId &&
+                priorLaunch.metaCreativeId &&
+                priorLaunch.metaCampaignId &&
+                !priorLaunch.metaAdId.startsWith('dry_run_')
+              ) {
+                await logAuditEvent({
+                  userId,
+                  eventType: 'meta_launcher_reused_variant',
+                  eventData: {
+                    variant_id: variant.id,
+                    generation_job_id: generationJobId,
+                    meta_campaign_id: priorLaunch.metaCampaignId,
+                    meta_ad_set_id: priorLaunch.metaAdSetId,
+                    meta_creative_id: priorLaunch.metaCreativeId,
+                    meta_ad_id: priorLaunch.metaAdId,
+                  },
+                });
+                return {
+                  variantId: variant.id,
+                  ok: true as const,
+                  campaignId: priorLaunch.metaCampaignId,
+                  adSetId: priorLaunch.metaAdSetId,
+                  creativeId: priorLaunch.metaCreativeId,
+                  adId: priorLaunch.metaAdId,
+                };
+              }
+            }
             const creds = await loadConnectionToken(ctx.connectionId);
             if (!creds) {
               return {

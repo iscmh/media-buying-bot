@@ -51,3 +51,14 @@ export {
   type DiagnosticFinding,
   type DiagnosticSeverity,
 } from './diagnostic';
+export {
+  FACEBOOK_POSITIONS_V27,
+  INSTAGRAM_POSITIONS_V27,
+  AUDIENCE_NETWORK_POSITIONS_V27,
+  MESSENGER_POSITIONS_V27,
+  VALID_FACEBOOK_POSITIONS,
+  VALID_INSTAGRAM_POSITIONS,
+  VALID_AUDIENCE_NETWORK_POSITIONS,
+  VALID_MESSENGER_POSITIONS,
+  assertValidPlacementValues,
+} from './placements';

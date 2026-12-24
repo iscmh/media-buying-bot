@@ -260,10 +260,48 @@ const PUBLISHER_PLATFORM_OPTIONS: Array<{ value: PublisherPlatform; label: strin
   { value: 'messenger', label: 'Messenger' },
 ];
 
-const FB_POSITIONS = ['feed', 'right_hand_column', 'video_feeds', 'story', 'marketplace', 'reels'];
-const IG_POSITIONS = ['stream', 'story', 'reels', 'explore', 'explore_home'];
+// Polish-31.0.93: Meta Graph API v27.0 `facebook_positions` /
+// `instagram_positions` / `audience_network_positions` /
+// `messenger_positions` allowed values. The user-facing bug that
+// prompted this change:
+//
+//   code: 100, subcode: 1815433,
+//   message: 'facebook_positions contains invalid value "reels"'
+//
+// In v27.0 the Facebook Reels value is `facebook_reels`; the bare
+// literal `reels` is valid only for instagram_positions. Pre-0.93 the
+// FB array shared "reels" with the IG array and the launcher passed
+// it through unchanged, so Meta rejected the ad set.
+//
+// Single source of truth is in @mbb/meta-api/placements; the arrays
+// here are kept plain so this file has no server dep. The
+// packages/meta-api/tests/placements-v27.test.ts round-trip test
+// enforces equality between the two.
+const FB_POSITIONS = [
+  'feed',
+  'right_hand_column',
+  'marketplace',
+  'video_feeds',
+  'story',
+  'search',
+  'instream_video',
+  'facebook_reels',
+  'facebook_reels_overlay',
+  'profile_feed',
+  'groups_feed',
+];
+const IG_POSITIONS = [
+  'stream',
+  'story',
+  'explore',
+  'explore_home',
+  'reels',
+  'profile_feed',
+  'ig_search',
+  'profile_reels',
+];
 const AN_POSITIONS = ['classic', 'rewarded_video'];
-const MSGR_POSITIONS = ['story'];
+const MSGR_POSITIONS = ['messenger_home', 'sponsored_messages', 'story'];
 
 /**
  * Returns the default sensible LaunchConfig, seeded from the operator's
