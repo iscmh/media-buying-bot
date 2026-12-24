@@ -9,10 +9,11 @@ import {
   type MetaLoginMode,
 } from '@mbb/shared';
 import { appsecretProof } from '@/lib/meta/signed-request';
-import { sanitizeMetaResponse } from '@/lib/meta/sanitize-response';
+import { sanitizeException, sanitizeMetaResponse } from '@/lib/meta/sanitize-response';
 import { normalizeAdAccountId } from '@/lib/meta/account-id';
 import { getSupabaseServerClient } from '@/lib/supabase/server';
 import { decodeOauthState } from '../connect/route';
+import { isUserIdInMetaUserOauthAllowlist } from '@mbb/shared';
 
 /**
  * Polish-31.0.83 → Polish-31.0.88: Meta OAuth callback.
@@ -272,7 +273,7 @@ async function fetchAdAccountDirect(args: {
       eventType: 'meta_fb_login_business_act_direct_failed',
       eventData: {
         ad_account_id: accountId,
-        fetch_error: err instanceof Error ? err.message : String(err),
+        fetch_error: sanitizeException(err),
       },
     });
     return null;
@@ -599,7 +600,7 @@ async function handleBisuCallback(ctx: CallbackCtx): Promise<NextResponse> {
     await logAuditEvent({
       userId: user.id,
       eventType: 'meta_fb_login_business_code_exchange_failed',
-      eventData: { fetch_error: err instanceof Error ? err.message : String(err) },
+      eventData: { fetch_error: sanitizeException(err) },
     });
     return errorRedirect(req, 'network_error');
   }
@@ -627,7 +628,7 @@ async function handleBisuCallback(ctx: CallbackCtx): Promise<NextResponse> {
     await logAuditEvent({
       userId: user.id,
       eventType: 'meta_fb_login_business_debug_token_failed',
-      eventData: { fetch_error: err instanceof Error ? err.message : String(err) },
+      eventData: { fetch_error: sanitizeException(err) },
     });
     return errorRedirect(req, 'token_validation_failed');
   }
@@ -762,7 +763,7 @@ async function handleBisuCallback(ctx: CallbackCtx): Promise<NextResponse> {
     await logAuditEvent({
       userId: user.id,
       eventType: 'meta_fb_login_business_metadata_failed',
-      eventData: { fetch_error: err instanceof Error ? err.message : String(err) },
+      eventData: { fetch_error: sanitizeException(err) },
     });
     return errorRedirect(req, 'metadata_failed');
   }
@@ -903,15 +904,60 @@ async function handleBisuCallback(ctx: CallbackCtx): Promise<NextResponse> {
 }
 
 /**
- * Polish-31.0.88: USER-OAuth callback. BISU's config forces the
- * Business response type; USER uses the standard OAuth response, so
- * we exchange the short-lived token for a long-lived one via
- * grant_type=fb_exchange_token and persist the actual expiry rather
- * than claim indefinite renewal.
+ * Polish-31.0.89: USER-OAuth callback. Fail-closed on ANY long-lived
+ * revalidation issue — the short-lived fallback that 31.0.88 had is
+ * gone. The only token we persist as a successful connection is the
+ * long-lived one whose /debug_token revalidation passes every gate:
+ *   - fb_exchange_token HTTP 2xx + access_token present
+ *   - expires_in in (0, 70 days]
+ *   - re-verification /debug_token HTTP 2xx + data present
+ *   - is_valid === true
+ *   - app_id === META_APP_ID
+ *   - type === 'USER'
+ *   - scopes include all REQUIRED_SCOPES
+ *   - user_id matches the short-lived verification's user_id
+ *   - expires_at in (now, now + 70 days]
+ *
+ * Any single miss: audit a specific `revoke_reason`, revoke the
+ * existing user-oauth row (if any) with that reason, and redirect
+ * with a matching ?error= code. No row is ever upserted as a
+ * successful connection from a short-lived token.
+ *
+ * tokenExpiresAt is sourced from the revalidation response (the
+ * authoritative Meta expiry); a >5 min divergence from the
+ * fb_exchange_token-derived expiry is audited but does not fail the
+ * callback.
+ *
+ * Also: allowlist is rechecked at the top (closes the race where an
+ * operator removes a user from META_USER_OAUTH_ALLOWLIST between the
+ * /connect redirect and the /callback return).
  */
+const SEVENTY_DAYS_SEC = 70 * 24 * 60 * 60; // 6,048,000
+
 async function handleUserCallback(ctx: CallbackCtx): Promise<NextResponse> {
   const { req, user, appId, appSecret, code } = ctx;
   const db = getDb();
+
+  // Polish-31.0.89 (FIX 3): re-read allowlist from env (not cached).
+  // If an operator removed this user between the connect redirect and
+  // the callback, fail closed BEFORE exchanging the code. The code is
+  // single-use and expires in 10 min — not exchanging it just lets it
+  // rot, which is the desired behavior.
+  if (!isUserIdInMetaUserOauthAllowlist(user.id)) {
+    await logAuditEvent({
+      userId: user.id,
+      eventType: 'meta_user_oauth_allowlist_revoked_during_callback',
+      eventData: {},
+    });
+    const existing = await findExistingUserOauthConnection(user.id, null);
+    if (existing) {
+      await markConnectionRevoked({
+        connectionId: existing.id,
+        revokeReason: 'allowlist_revoked_during_callback',
+      });
+    }
+    return errorRedirect(req, 'unauthorized_mode');
+  }
 
   // 1. Exchange code → short-lived USER token.
   let shortLivedToken: string;
@@ -939,7 +985,7 @@ async function handleUserCallback(ctx: CallbackCtx): Promise<NextResponse> {
     await logAuditEvent({
       userId: user.id,
       eventType: 'meta_fb_login_user_code_exchange_failed',
-      eventData: { fetch_error: err instanceof Error ? err.message : String(err) },
+      eventData: { fetch_error: sanitizeException(err) },
     });
     return errorRedirect(req, 'network_error');
   }
@@ -968,7 +1014,7 @@ async function handleUserCallback(ctx: CallbackCtx): Promise<NextResponse> {
     await logAuditEvent({
       userId: user.id,
       eventType: 'meta_fb_login_user_debug_token_failed',
-      eventData: { fetch_error: err instanceof Error ? err.message : String(err) },
+      eventData: { fetch_error: sanitizeException(err) },
     });
     return errorRedirect(req, 'token_validation_failed');
   }
@@ -977,6 +1023,9 @@ async function handleUserCallback(ctx: CallbackCtx): Promise<NextResponse> {
   const missingScopes = REQUIRED_SCOPES.filter((s) => !grantedScopes.includes(s));
   const appIdMatch = debugData.app_id === appId;
   const shortLivedExpiresAt = typeof debugData.expires_at === 'number' ? debugData.expires_at : 0;
+  // Captured from short-lived /debug_token for the identity-match
+  // gate against the long-lived revalidation user_id.
+  const initialUserId = debugData.user_id ?? null;
 
   await logAuditEvent({
     userId: user.id,
@@ -1057,13 +1106,26 @@ async function handleUserCallback(ctx: CallbackCtx): Promise<NextResponse> {
 
   // 3. Short-lived → long-lived exchange (fb_exchange_token).
   //
-  // Meta's response: { access_token, token_type, expires_in } with
-  // expires_in in seconds (typically ~60 days). On failure we keep
-  // the short-lived token but log a warning — the token still works,
-  // the operator just has fewer days of runway before reconnect.
-  let accessToken = shortLivedToken;
-  let longLivedExpiresInSec: number | null = null;
-  let longLivedExchangeOk = false;
+  // Polish-31.0.89 (FIX 1): fail closed on ANY exchange issue — no
+  // short-lived fallback. We only persist a successful connection
+  // when we have a long-lived token whose revalidation passes every
+  // gate below.
+  const failClosed = async (
+    revokeReason: string,
+    errorCode: string,
+    eventType: string,
+    eventData: Record<string, unknown>,
+  ): Promise<NextResponse> => {
+    await logAuditEvent({ userId: user.id, eventType, eventData });
+    const existing = await findExistingUserOauthConnection(user.id, initialUserId);
+    if (existing) {
+      await markConnectionRevoked({ connectionId: existing.id, revokeReason });
+    }
+    return errorRedirect(req, errorCode);
+  };
+
+  let accessToken: string;
+  let longLivedExpiresInSec: number;
   try {
     const exchangeUrl = new URL(`${metaGraphBase()}/oauth/access_token`);
     exchangeUrl.searchParams.set('grant_type', 'fb_exchange_token');
@@ -1078,10 +1140,11 @@ async function handleUserCallback(ctx: CallbackCtx): Promise<NextResponse> {
       error?: { message?: string; code?: number };
     };
     if (!exRes.ok || !exBody.access_token) {
-      await logAuditEvent({
-        userId: user.id,
-        eventType: 'meta_fb_login_user_long_lived_exchange_failed',
-        eventData: {
+      return failClosed(
+        'long_lived_exchange_failed',
+        'long_lived_exchange_failed',
+        'meta_fb_login_user_long_lived_exchange_failed',
+        {
           http_status: exRes.status,
           sanitized_response: sanitizeMetaResponse({
             http_status: exRes.status,
@@ -1089,95 +1152,148 @@ async function handleUserCallback(ctx: CallbackCtx): Promise<NextResponse> {
             error_message: exBody.error?.message ?? null,
           }),
         },
-      });
-    } else {
-      accessToken = exBody.access_token;
-      longLivedExpiresInSec =
-        typeof exBody.expires_in === 'number' && exBody.expires_in > 0 ? exBody.expires_in : null;
-      longLivedExchangeOk = true;
+      );
     }
+    const rawExpiresIn = typeof exBody.expires_in === 'number' ? exBody.expires_in : NaN;
+    if (!Number.isFinite(rawExpiresIn) || rawExpiresIn <= 0 || rawExpiresIn > SEVENTY_DAYS_SEC) {
+      return failClosed(
+        'token_expiry_invalid',
+        'token_expiry_invalid',
+        'meta_fb_login_user_token_expiry_invalid',
+        {
+          expires_in: Number.isFinite(rawExpiresIn) ? rawExpiresIn : null,
+          seventy_days_sec: SEVENTY_DAYS_SEC,
+        },
+      );
+    }
+    accessToken = exBody.access_token;
+    longLivedExpiresInSec = rawExpiresIn;
   } catch (err) {
-    await logAuditEvent({
-      userId: user.id,
-      eventType: 'meta_fb_login_user_long_lived_exchange_failed',
-      eventData: { fetch_error: err instanceof Error ? err.message : String(err) },
-    });
+    return failClosed(
+      'long_lived_exchange_failed',
+      'long_lived_exchange_failed',
+      'meta_fb_login_user_long_lived_exchange_failed',
+      { fetch_error: sanitizeException(err) },
+    );
   }
 
-  // 4. Re-verify the long-lived token (when we have one) via
-  //    /debug_token. Scopes + app_id must still line up; capture
-  //    expires_at.
-  let tokenExpiresAt: Date | null = null;
-  if (longLivedExchangeOk) {
-    try {
-      const dtUrl = new URL(`${metaGraphBase()}/debug_token`);
-      dtUrl.searchParams.set('input_token', accessToken);
-      dtUrl.searchParams.set('access_token', `${appId}|${appSecret}`);
-      const dtRes = await fetch(dtUrl.toString(), { method: 'GET', cache: 'no-store' });
-      const dtBody = (await dtRes.json().catch(() => ({}))) as DebugTokenResponse;
-      if (dtRes.ok && dtBody.data?.is_valid === true) {
-        const longScopes = Array.isArray(dtBody.data.scopes) ? dtBody.data.scopes : [];
-        const longMissing = REQUIRED_SCOPES.filter((s) => !longScopes.includes(s));
-        if (longMissing.length > 0 || dtBody.data.app_id !== appId) {
-          await logAuditEvent({
-            userId: user.id,
-            eventType: 'meta_fb_login_user_long_lived_reverify_mismatch',
-            eventData: {
-              long_lived_scopes: longScopes,
-              long_lived_app_id: dtBody.data.app_id ?? null,
-              long_lived_missing: longMissing,
-            },
-          });
-        }
-        const longLivedExpiresAt =
-          typeof dtBody.data.expires_at === 'number' ? dtBody.data.expires_at : 0;
-        const computedFromExchange = longLivedExpiresInSec
-          ? Math.floor(Date.now() / 1000) + longLivedExpiresInSec
-          : 0;
-        // Prefer debug_token's expires_at (closer to Meta's truth);
-        // fall back to the computed value.
-        const chosenEpoch = longLivedExpiresAt || computedFromExchange;
-        if (chosenEpoch > 0) {
-          tokenExpiresAt = new Date(chosenEpoch * 1000);
-        }
-        // Divergence warning (>5 min apart).
-        if (
-          longLivedExpiresAt > 0 &&
-          computedFromExchange > 0 &&
-          Math.abs(longLivedExpiresAt - computedFromExchange) > 300
-        ) {
-          await logAuditEvent({
-            userId: user.id,
-            eventType: 'meta_fb_login_user_expiry_divergence',
-            eventData: {
-              debug_token_expires_at: longLivedExpiresAt,
-              computed_from_expires_in: computedFromExchange,
-              delta_sec: longLivedExpiresAt - computedFromExchange,
-            },
-          });
-        }
-      } else {
-        await logAuditEvent({
-          userId: user.id,
-          eventType: 'meta_fb_login_user_long_lived_reverify_failed',
-          eventData: {
-            http_status: dtRes.status,
-            sanitized_body: sanitizeMetaResponse(dtBody),
-          },
-        });
-      }
-    } catch (err) {
-      await logAuditEvent({
-        userId: user.id,
-        eventType: 'meta_fb_login_user_long_lived_reverify_failed',
-        eventData: { fetch_error: err instanceof Error ? err.message : String(err) },
-      });
+  // 4. Revalidate the long-lived token via /debug_token. EVERY gate
+  //    below must pass; otherwise fail closed.
+  let longLivedDebug: DebugTokenData;
+  try {
+    const dtUrl = new URL(`${metaGraphBase()}/debug_token`);
+    dtUrl.searchParams.set('input_token', accessToken);
+    dtUrl.searchParams.set('access_token', `${appId}|${appSecret}`);
+    const dtRes = await fetch(dtUrl.toString(), { method: 'GET', cache: 'no-store' });
+    const dtBody = (await dtRes.json().catch(() => ({}))) as DebugTokenResponse;
+    if (!dtRes.ok || !dtBody.data) {
+      return failClosed(
+        'revalidation_fetch_failed',
+        'revalidation_fetch_failed',
+        'meta_fb_login_user_long_lived_reverify_failed',
+        {
+          http_status: dtRes.status,
+          sanitized_body: sanitizeMetaResponse(dtBody),
+        },
+      );
     }
-  } else if (shortLivedExpiresAt > 0) {
-    // Long-lived exchange failed; persist the short-lived expiry so
-    // the monitor can still ping and the launcher gate still fires.
-    tokenExpiresAt = new Date(shortLivedExpiresAt * 1000);
+    longLivedDebug = dtBody.data;
+  } catch (err) {
+    return failClosed(
+      'revalidation_fetch_failed',
+      'revalidation_fetch_failed',
+      'meta_fb_login_user_long_lived_reverify_failed',
+      { fetch_error: sanitizeException(err) },
+    );
   }
+
+  if (longLivedDebug.is_valid !== true) {
+    return failClosed(
+      'revalidation_invalid',
+      'revalidation_invalid',
+      'meta_fb_login_user_long_lived_reverify_invalid',
+      { sanitized_debug: sanitizeMetaResponse(longLivedDebug) },
+    );
+  }
+
+  if (longLivedDebug.app_id !== appId) {
+    return failClosed(
+      'revalidation_wrong_app_id',
+      'revalidation_wrong_app_id',
+      'meta_fb_login_user_long_lived_reverify_wrong_app_id',
+      { received_app_id: longLivedDebug.app_id ?? null },
+    );
+  }
+
+  if (longLivedDebug.type !== 'USER') {
+    return failClosed(
+      'revalidation_wrong_token_type',
+      'revalidation_wrong_token_type',
+      'meta_fb_login_user_long_lived_reverify_wrong_type',
+      { received_type: longLivedDebug.type ?? null },
+    );
+  }
+
+  const longScopes = Array.isArray(longLivedDebug.scopes) ? longLivedDebug.scopes : [];
+  const longMissing = REQUIRED_SCOPES.filter((s) => !longScopes.includes(s));
+  if (longMissing.length > 0) {
+    return failClosed(
+      'revalidation_scopes_insufficient',
+      'revalidation_scopes_insufficient',
+      'meta_fb_login_user_long_lived_reverify_scopes_insufficient',
+      { long_lived_scopes: longScopes, long_lived_missing: longMissing },
+    );
+  }
+
+  if (!initialUserId || !longLivedDebug.user_id || longLivedDebug.user_id !== initialUserId) {
+    return failClosed(
+      'identity_mismatch',
+      'identity_mismatch',
+      'meta_fb_login_user_long_lived_reverify_identity_mismatch',
+      {
+        initial_user_id_present: !!initialUserId,
+        long_lived_user_id_present: !!longLivedDebug.user_id,
+      },
+    );
+  }
+
+  const longLivedExpiresAt =
+    typeof longLivedDebug.expires_at === 'number' ? longLivedDebug.expires_at : 0;
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (
+    longLivedExpiresAt <= 0 ||
+    longLivedExpiresAt <= nowSec ||
+    longLivedExpiresAt > nowSec + SEVENTY_DAYS_SEC
+  ) {
+    return failClosed(
+      'revalidation_expiry_invalid',
+      'revalidation_expiry_invalid',
+      'meta_fb_login_user_long_lived_reverify_expiry_invalid',
+      {
+        expires_at: longLivedDebug.expires_at ?? null,
+        now_sec: nowSec,
+        seventy_days_sec: SEVENTY_DAYS_SEC,
+      },
+    );
+  }
+
+  // Authoritative tokenExpiresAt comes from the revalidation
+  // response, not from the fb_exchange_token expires_in (which can
+  // disagree by seconds due to clock drift). A >5 min divergence is
+  // audited but does NOT fail the callback.
+  const computedFromExchange = nowSec + longLivedExpiresInSec;
+  if (Math.abs(longLivedExpiresAt - computedFromExchange) > 300) {
+    await logAuditEvent({
+      userId: user.id,
+      eventType: 'meta_fb_login_user_expiry_divergence',
+      eventData: {
+        debug_token_expires_at: longLivedExpiresAt,
+        computed_from_expires_in: computedFromExchange,
+        delta_sec: longLivedExpiresAt - computedFromExchange,
+      },
+    });
+  }
+  const tokenExpiresAt: Date = new Date(longLivedExpiresAt * 1000);
 
   // 5. /me — identity.
   const proof = appsecretProof(accessToken, appSecret);
@@ -1201,7 +1317,7 @@ async function handleUserCallback(ctx: CallbackCtx): Promise<NextResponse> {
     await logAuditEvent({
       userId: user.id,
       eventType: 'meta_fb_login_user_metadata_failed',
-      eventData: { fetch_error: err instanceof Error ? err.message : String(err) },
+      eventData: { fetch_error: sanitizeException(err) },
     });
     return errorRedirect(req, 'metadata_failed');
   }
@@ -1219,13 +1335,19 @@ async function handleUserCallback(ctx: CallbackCtx): Promise<NextResponse> {
   const encrypted = await encryptSecret(accessToken);
   const now = new Date();
 
-  const existing = await findExistingUserOauthConnection(user.id, debugData.user_id ?? meData.id);
+  const existing = await findExistingUserOauthConnection(
+    user.id,
+    longLivedDebug.user_id ?? meData.id,
+  );
 
+  // Polish-31.0.89: snapshot the LONG-LIVED revalidation data, which
+  // is the token we persist. The short-lived debug_token was just a
+  // stepping stone and never reaches the DB.
   const scopesSnapshot = {
-    scopes: grantedScopes,
+    scopes: longScopes,
     granular_scopes: [] as Array<{ scope: string; target_ids: string[] }>,
-    token_type: debugData.type ?? 'USER',
-    app_id: debugData.app_id ?? appId,
+    token_type: longLivedDebug.type ?? 'USER',
+    app_id: longLivedDebug.app_id ?? appId,
     debug_token_at: new Date().toISOString(),
   };
 
@@ -1235,7 +1357,7 @@ async function handleUserCallback(ctx: CallbackCtx): Promise<NextResponse> {
     // Polish-31.0.88 identity disambiguation: USER rows write the
     // human FB user id to fbUserId; systemUserId stays null to avoid
     // the BISU-overload ambiguity.
-    fbUserId: debugData.user_id ?? meData.id ?? null,
+    fbUserId: longLivedDebug.user_id ?? meData.id ?? null,
     systemUserId: null,
     clientBusinessId: null,
     scopesJson: scopesSnapshot,
@@ -1268,13 +1390,12 @@ async function handleUserCallback(ctx: CallbackCtx): Promise<NextResponse> {
     userId: user.id,
     eventType: noAdAccounts ? 'meta_fb_login_user_no_ad_accounts' : 'meta_fb_login_user_connected',
     eventData: {
-      fb_user_id: debugData.user_id ?? meData.id ?? null,
+      fb_user_id: longLivedDebug.user_id ?? meData.id ?? null,
       ad_account_count: adAccounts.length,
-      granted_scopes: grantedScopes,
-      missing_scopes: missingScopes,
-      token_type: debugData.type ?? null,
-      long_lived_exchange_ok: longLivedExchangeOk,
-      token_expires_at: tokenExpiresAt ? tokenExpiresAt.toISOString() : null,
+      granted_scopes: longScopes,
+      missing_scopes: longMissing,
+      token_type: longLivedDebug.type ?? null,
+      token_expires_at: tokenExpiresAt.toISOString(),
     },
   });
 

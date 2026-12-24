@@ -1,6 +1,7 @@
 import 'server-only';
 import { logMetaApiCall } from '@mbb/db';
 import { META_REQUIRED_SCOPES } from '@mbb/shared';
+import { sanitizeException } from './sanitize-response';
 import type { AdAccountRow, BusinessRow, DebugTokenData, MetaPageRow } from './types';
 
 /**
@@ -57,7 +58,7 @@ async function get<T>(
     status = res.status;
     body = await res.json().catch(() => null);
   } catch (err) {
-    body = { _fetch_error: err instanceof Error ? err.message : String(err) };
+    body = { _fetch_error: sanitizeException(err) };
   } finally {
     await logMetaApiCall({
       userId,
@@ -245,7 +246,7 @@ export async function revokeMetaToken(
     status = res.status;
     body = await res.json().catch(() => null);
   } catch (err) {
-    body = { _fetch_error: err instanceof Error ? err.message : String(err) };
+    body = { _fetch_error: sanitizeException(err) };
   } finally {
     await logMetaApiCall({
       userId,

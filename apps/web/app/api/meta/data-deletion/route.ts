@@ -5,6 +5,7 @@ import { getDb, logAuditEvent, schema } from '@mbb/db';
 import { inngest } from '@mbb/jobs';
 import { metaAppUrl } from '@mbb/shared';
 import { MetaSignedRequestError, parseMetaSignedRequest } from '@/lib/meta/signed-request';
+import { sanitizeException } from '@/lib/meta/sanitize-response';
 
 /**
  * Polish-31.0.83 → Polish-31.0.85: Meta Data Deletion Request URL.
@@ -138,7 +139,7 @@ export async function POST(req: NextRequest): Promise<NextResponse<DataDeletionR
       eventType: 'meta_data_deletion_webhook_insert_failed',
       eventData: {
         confirmation_code: newCode,
-        error: err instanceof Error ? err.message : String(err),
+        error: sanitizeException(err),
       },
     });
     // Still return 200 to Meta per spec.
@@ -155,7 +156,7 @@ export async function POST(req: NextRequest): Promise<NextResponse<DataDeletionR
     });
   } catch (err) {
     enqueueStatus = 'enqueue_failed';
-    enqueueError = err instanceof Error ? err.message : String(err);
+    enqueueError = sanitizeException(err);
   }
 
   await db

@@ -39,12 +39,31 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /client_secret[=:]\s*[^\s"&]+/gi,
 ];
 
-function redactSecrets(s: string): string {
+/**
+ * Polish-31.0.89 (FIX 2): exported so audit/error paths can scrub a
+ * free-form string (an exception message, a URL fragment) against the
+ * same Meta-secret pattern set that `sanitizeMetaResponse` uses on
+ * structured bodies.
+ */
+export function redactSecrets(s: string): string {
   let out = s;
   for (const re of SECRET_PATTERNS) {
     out = out.replace(re, REDACTED);
   }
   return out;
+}
+
+/**
+ * Polish-31.0.89 (FIX 2): the single safe way to write a thrown
+ * fetch-error's text into audit_logs or error_log. Combines
+ * `redactSecrets` with a hard length cap so a stray stack trace or
+ * HTML error page can't bloat the audit row. Every `catch (err)` on
+ * the Meta OAuth + webhook paths funnels through this — raw
+ * `err.message` / `err.stack` must never reach the logger.
+ */
+export function sanitizeException(err: unknown): string {
+  const raw = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+  return redactSecrets(raw).slice(0, 2000);
 }
 
 export function sanitizeMetaResponse(body: unknown): unknown {

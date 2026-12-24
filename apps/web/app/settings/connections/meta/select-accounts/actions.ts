@@ -3,6 +3,7 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import { redirect } from 'next/navigation';
 import { getDb, logAuditEvent, schema } from '@mbb/db';
+import { isUserIdInMetaUserOauthAllowlist } from '@mbb/shared';
 import { getSupabaseServerClient } from '@/lib/supabase/server';
 import { normalizeAdAccountId } from '@/lib/meta/account-id';
 
@@ -72,6 +73,27 @@ export async function selectMetaAdAccountsAction(formData: FormData): Promise<Se
   }
   if (conn.revokedAt) {
     return { ok: false, errorMessage: 'This Meta connection was revoked. Reconnect first.' };
+  }
+
+  // Polish-31.0.89 (FIX 3): allowlist recheck for the USER-OAuth
+  // path. Closes the race where an operator removes the user from
+  // META_USER_OAUTH_ALLOWLIST between /callback and this selection
+  // submit — we refuse to save ad_account_ids for a user no longer
+  // allowed to use USER mode. BISU + BYOK + manual methods are not
+  // allowlist-gated, so skip the check for those.
+  if (
+    conn.connectionMethod === 'fb_login_user_oauth' &&
+    !isUserIdInMetaUserOauthAllowlist(user.id)
+  ) {
+    await logAuditEvent({
+      userId: user.id,
+      eventType: 'meta_user_oauth_allowlist_revoked_during_selection',
+      eventData: { connection_id: conn.id },
+    });
+    return {
+      ok: false,
+      errorMessage: 'USER OAuth is no longer enabled for your account. Ask the operator.',
+    };
   }
 
   // Build the discovered set from ad_accounts_json; normalize both
