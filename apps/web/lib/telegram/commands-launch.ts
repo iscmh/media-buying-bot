@@ -7,6 +7,7 @@ import {
   getConversationState,
   getDb,
   isMetaConnected,
+  resolveActiveMetaConnectionId,
   schema,
   setConversationState,
 } from '@mbb/db';
@@ -248,12 +249,30 @@ export function registerLaunchCallback(bot: Bot): void {
         return;
       }
 
+      // Polish-31.0.92: resolve the active connection here so the
+      // launcher loads the same row the UI's isMetaConnected gate
+      // just confirmed. Without an explicit id the launcher could
+      // land on a stale sibling row (BYOK vs OAuth).
+      const active = await resolveActiveMetaConnectionId(link.userId);
+      if (!active) {
+        await ctx.answerCallbackQuery({ text: 'No active Meta connection' });
+        try {
+          await ctx.editMessageText(
+            '✕ No active Meta connection found. Reconnect Meta in the web app before launching.',
+          );
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
       // Dispatch the SAME event the web launch dialog fires.
       await inngest.send({
         name: 'meta/launch.requested',
         data: {
           userId: link.userId,
           generationJobId: jobId,
+          connectionId: active.id,
           perAdBudgetUsd,
           mode: 'live',
           source: 'telegram_command',

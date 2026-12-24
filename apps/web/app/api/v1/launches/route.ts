@@ -86,18 +86,27 @@ export const POST = withApi('launches.create', async (req, ctx) => {
     }
   }
 
+  // Polish-31.0.92: resolve the active connection once in the live
+  // branch and forward its id through to the launcher, so the
+  // validator and the background worker operate on the same row.
+  let resolvedConnectionId: string | null = null;
   if (body.mode === 'live' && body.page_id) {
     // Polish-31.0.91: resolve the active connection via the shared
     // resolver to prefer OAuth rows over stale BYOK siblings. Same
     // bug as Polish-31.0.90 — a plain userId+status='active' lookup
     // could land on a BYOK row with an empty pages jsonb.
     const active = await resolveActiveMetaConnectionId(ctx.userId);
-    const conn = active
-      ? await db.query.metaConnections.findFirst({
-          where: eq(schema.metaConnections.id, active.id),
-          columns: { pages: true, accountCurrency: true, minDailyBudgetMinor: true },
-        })
-      : null;
+    if (!active) {
+      return apiError(
+        'forbidden',
+        'No active Meta connection found. Reconnect Meta before launching.',
+      );
+    }
+    resolvedConnectionId = active.id;
+    const conn = await db.query.metaConnections.findFirst({
+      where: eq(schema.metaConnections.id, active.id),
+      columns: { pages: true, accountCurrency: true, minDailyBudgetMinor: true },
+    });
     const pages = (conn?.pages ?? []) as Array<{ id: string; tasks?: string[] }>;
     if (pages.length === 0) {
       return apiError('forbidden', 'No Facebook Pages on your Meta connection. Reconnect Meta.');
@@ -179,6 +188,8 @@ export const POST = withApi('launches.create', async (req, ctx) => {
   await sendMetaLaunchEvent({
     userId: ctx.userId,
     generationJobId: body.generation_id,
+    // Polish-31.0.92: forward the row id the validator landed on.
+    connectionId: resolvedConnectionId,
     mode: body.mode,
     ...(body.page_id ? { pageId: body.page_id } : {}),
     ...(body.offer_url ? { offerUrl: body.offer_url } : {}),

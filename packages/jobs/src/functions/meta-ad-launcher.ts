@@ -1,5 +1,5 @@
 import { NonRetriableError } from 'inngest';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import {
   createAd,
   createAdCreative,
@@ -21,6 +21,7 @@ import {
   getDb,
   incrementLiveLaunchCount,
   logAuditEvent,
+  resolveActiveMetaConnectionId,
   schema,
 } from '@mbb/db';
 import {
@@ -128,6 +129,212 @@ function normalizeScopesJson(raw: unknown): {
 }
 
 /**
+ * Polish-31.0.92: fail-closed verification against a resolved Meta
+ * connection row at launch time. Called with the specific row id
+ * from event.data.connectionId (primary path) or the legacy
+ * resolver fallback (pre-31.0.92 queued events). Loads the row,
+ * runs five gates IN ORDER, and either returns a verified
+ * MetaConnection (shape as queried below) or throws NonRetriableError
+ * with a clear reconnect-style message.
+ *
+ * Five gates:
+ *   1. tenant — row.userId === event.userId
+ *   2. active — status='active', deletedAt=null, revokedAt=null
+ *   3. token — tokenExpiresAt > now + 1h (when set)
+ *   4. ad account — targetAdAccountId is in row.adAccountIds
+ *      (normalized both sides for act_ prefix mismatch)
+ *   5. page — targetPageId is in row.pages (when provided)
+ *
+ * Exported for the behavioral test suite — the launcher itself
+ * calls this inside the load-context step.run closure.
+ */
+export interface VerifyLaunchConnectionInput {
+  /** The id resolved by the dispatching validator, or null for legacy events. */
+  connectionId: string | null;
+  /** The user the Inngest event was dispatched for. */
+  userId: string;
+  /** The ad account the launch targets, or null for mock mode. */
+  targetAdAccountId: string | null;
+  /** The Facebook Page the launch targets, or null when not provided. */
+  targetPageId: string | null;
+  /** Lets callers skip page / ad-account gates in mock mode. */
+  effectiveMode: LaunchMode;
+  /**
+   * Opaque reference used only for audit event correlation. The
+   * launcher passes event.data.generationJobId.
+   */
+  jobId?: string;
+}
+
+export interface VerifiedLaunchConnection {
+  id: string;
+  userId: string;
+  connectionMethod: string | null;
+  adAccountIds: string[] | null;
+  accessTokenEncrypted: string | null;
+  accountCurrency: string | null;
+  minDailyBudgetMinor: number | null;
+  scopesJson:
+    | string[]
+    | {
+        scopes: string[];
+        granular_scopes?: Array<{ scope: string; target_ids: string[] }>;
+        token_type?: string;
+        app_id?: string;
+        debug_token_at?: string;
+      }
+    | null;
+  tokenExpiresAt: Date | null;
+  adAccountsJson: Array<{
+    id: string;
+    name: string;
+    account_status?: number;
+    currency?: string;
+    timezone_name?: string;
+    business?: { id?: string; name?: string } | null;
+    tasks?: string[];
+  }> | null;
+  pages: Array<{ id: string; name: string; tasks?: string[] }> | null;
+  status: string;
+  deletedAt: Date | null;
+  revokedAt: Date | null;
+}
+
+const CONNECTION_COLUMNS = {
+  id: true,
+  userId: true,
+  adAccountIds: true,
+  accessTokenEncrypted: true,
+  connectionMethod: true,
+  accountCurrency: true,
+  minDailyBudgetMinor: true,
+  scopesJson: true,
+  tokenExpiresAt: true,
+  adAccountsJson: true,
+  pages: true,
+  status: true,
+  deletedAt: true,
+  revokedAt: true,
+} as const;
+
+export async function loadAndVerifyLaunchConnection(
+  input: VerifyLaunchConnectionInput,
+): Promise<VerifiedLaunchConnection> {
+  const db = getDb();
+
+  // Primary vs legacy-fallback path.
+  let connectionId = input.connectionId;
+  let usedResolver = false;
+  if (!connectionId) {
+    await logAuditEvent({
+      userId: input.userId,
+      eventType: 'meta_launcher_legacy_event_no_connection_id',
+      eventData: { job_id: input.jobId ?? null },
+    });
+    const fallback = await resolveActiveMetaConnectionId(input.userId);
+    if (!fallback) {
+      await logAuditEvent({
+        userId: input.userId,
+        eventType: 'meta_launcher_legacy_event_resolve_failed',
+        eventData: { job_id: input.jobId ?? null },
+      });
+      throw new NonRetriableError(
+        'No active Meta connection found for legacy launch event. Reconnect Meta in Settings → Connections → Meta.',
+      );
+    }
+    connectionId = fallback.id;
+    usedResolver = true;
+  }
+
+  const metaConn = (await db.query.metaConnections.findFirst({
+    where: eq(schema.metaConnections.id, connectionId),
+    columns: CONNECTION_COLUMNS,
+  })) as VerifiedLaunchConnection | undefined;
+
+  if (!metaConn) {
+    throw new NonRetriableError(
+      `Meta connection ${input.connectionId ?? '(resolved)'} not found at launch time. Reconnect Meta before launching.`,
+    );
+  }
+
+  // Check 1: tenant isolation.
+  if (metaConn.userId !== input.userId) {
+    await logAuditEvent({
+      userId: input.userId,
+      eventType: 'meta_launcher_connection_tenant_mismatch',
+      eventData: {
+        expected_user_id: input.userId,
+        actual_user_id: metaConn.userId,
+        connection_id: metaConn.id,
+        job_id: input.jobId ?? null,
+        used_resolver: usedResolver,
+      },
+    });
+    throw new NonRetriableError(
+      'Meta connection does not belong to this user. Refusing to launch.',
+    );
+  }
+
+  // Check 2: active (not revoked, not soft-deleted).
+  if (metaConn.status !== 'active' || metaConn.deletedAt !== null || metaConn.revokedAt !== null) {
+    const parts: string[] = [`is ${metaConn.status}`];
+    if (metaConn.revokedAt) parts.push('(revoked)');
+    if (metaConn.deletedAt) parts.push('(deleted)');
+    throw new NonRetriableError(
+      `Meta connection ${parts.join(' ')} — reconnect in Settings → Connections → Meta.`,
+    );
+  }
+
+  if (input.effectiveMode !== 'live') return metaConn;
+
+  // Check 3: token expiry.
+  if (metaConn.tokenExpiresAt instanceof Date) {
+    if (metaConn.tokenExpiresAt.getTime() - Date.now() <= 60 * 60 * 1000) {
+      throw new NonRetriableError(
+        `Ad launch blocked: Meta token expired or imminently expiring (expires within 1 hour). Reconnect at /settings/connections?tab=meta before launching. Expires at ${metaConn.tokenExpiresAt.toISOString()}.`,
+      );
+    }
+  }
+
+  // Check 4: ad account authorized.
+  if (input.targetAdAccountId) {
+    let normalizedAccount: string;
+    try {
+      normalizedAccount = normalizeAdAccountId(input.targetAdAccountId);
+    } catch {
+      throw new NonRetriableError(
+        `Ad launch blocked: target ad account id has an unexpected shape: ${input.targetAdAccountId}`,
+      );
+    }
+    const authorizedAccounts = (metaConn.adAccountIds ?? []).flatMap((id) => {
+      try {
+        return [normalizeAdAccountId(id)];
+      } catch {
+        return [];
+      }
+    });
+    if (!authorizedAccounts.includes(normalizedAccount)) {
+      throw new NonRetriableError(
+        `Ad account ${input.targetAdAccountId} not authorized on this Meta connection. Re-pick the ad account in Settings → Connections → Meta.`,
+      );
+    }
+  }
+
+  // Check 5: Facebook Page authorized.
+  if (input.targetPageId) {
+    const pages = (metaConn.pages ?? []) as Array<{ id: string }>;
+    const authorizedPages = pages.map((p) => p.id);
+    if (!authorizedPages.includes(input.targetPageId)) {
+      throw new NonRetriableError(
+        `Facebook Page ${input.targetPageId} not authorized on this Meta connection. Pick a different Page or reconnect to refresh the Page list.`,
+      );
+    }
+  }
+
+  return metaConn;
+}
+
+/**
  * Polish-31.0.85 (Issue 1): fetch + decrypt a Meta access token for
  * use INSIDE a step.run closure. Never return the result out of the
  * closure. Returns an empty string for the mock path (callers already
@@ -205,51 +412,47 @@ export const metaAdLauncher = inngest.createFunction(
           })
         : null;
 
-      // Polish-31.0.83: token resolution order —
-      //   1. non-revoked FB Login for Business BISU on meta_connections
-      //   2. manual-paste fallback (same row, different connection_method)
-      // Both live on the same table; revokedAt=NULL selects active rows
-      // regardless of method so the operator can mix if they ever need to.
-      const metaConn = await db.query.metaConnections.findFirst({
-        where: and(
-          eq(schema.metaConnections.userId, userId),
-          eq(schema.metaConnections.status, 'active'),
-          isNull(schema.metaConnections.deletedAt),
-          isNull(schema.metaConnections.revokedAt),
-        ),
-        columns: {
-          id: true,
-          adAccountIds: true,
-          accessTokenEncrypted: true,
-          connectionMethod: true,
-          // Polish-3.5: per-account currency + min-budget override drive
-          // USD→minor-units conversion inside createAdSet.
-          accountCurrency: true,
-          minDailyBudgetMinor: true,
-          // Polish-31.0.86: scope precheck reads the debug_token snapshot
-          // persisted on the row by the OAuth callback.
-          scopesJson: true,
-          // Polish-31.0.88 (FIX 7): expiry gate.
-          tokenExpiresAt: true,
-          // Polish-31.0.88 (FIX 9): USER-OAuth needs the discovered-set
-          // check on top of scopes.
-          adAccountsJson: true,
-        },
+      // Polish-31.0.92: resolve the row to launch against. Primary
+      // path is event.data.connectionId (set by the validator at
+      // dispatch time); legacy queued events fall back to the shared
+      // resolver with an audit entry. The helper runs gates 1-3+5
+      // (tenant, active, expiry, page) BEFORE any Meta call. Gate 4
+      // (ad account) runs inline below, once we've picked adAccountIds[0]
+      // from the verified row — today's single-account UX drives the
+      // target from the row, not from the event.
+      const metaConn = await loadAndVerifyLaunchConnection({
+        connectionId: event.data.connectionId ?? null,
+        userId,
+        targetAdAccountId: null,
+        targetPageId: effective === 'live' ? (event.data.pageId ?? null) : null,
+        effectiveMode: effective,
+        jobId: generationJobId,
       });
-      const adAccountId = metaConn?.adAccountIds?.[0];
+      const adAccountId = metaConn.adAccountIds?.[0] ?? undefined;
 
-      // Polish-31.0.88 (FIX 7): expired-token gate. A connection whose
-      // token_expires_at is in the past — or within one hour of now —
-      // must refuse the launch with a NonRetriableError so the operator
-      // reconnects before any Meta call fails.
-      if (
-        effective === 'live' &&
-        metaConn?.tokenExpiresAt instanceof Date &&
-        metaConn.tokenExpiresAt.getTime() - Date.now() <= 60 * 60 * 1000
-      ) {
-        throw new NonRetriableError(
-          `Ad launch blocked: Meta token expired or imminently expiring. Reconnect at /settings/connections?tab=meta before launching. Expires at ${metaConn.tokenExpiresAt.toISOString()}.`,
-        );
+      // Gate 4: ad account authorized. Mirrors the helper's inline
+      // Check 4 but runs against the row-derived target id.
+      if (effective === 'live' && adAccountId) {
+        let normalizedAccount: string;
+        try {
+          normalizedAccount = normalizeAdAccountId(adAccountId);
+        } catch {
+          throw new NonRetriableError(
+            `Ad launch blocked: stored ad account id has an unexpected shape: ${adAccountId}`,
+          );
+        }
+        const authorizedAccounts = (metaConn.adAccountIds ?? []).flatMap((id) => {
+          try {
+            return [normalizeAdAccountId(id)];
+          } catch {
+            return [];
+          }
+        });
+        if (!authorizedAccounts.includes(normalizedAccount)) {
+          throw new NonRetriableError(
+            `Ad account ${adAccountId} not authorized on this Meta connection. Re-pick the ad account in Settings → Connections → Meta.`,
+          );
+        }
       }
 
       // Polish-31.0.86 (FIX 5): scope guard for fb_login_business

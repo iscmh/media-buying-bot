@@ -15,6 +15,15 @@ export type Events = {
     data: {
       userId: string;
       generationJobId: string;
+      /**
+       * Polish-31.0.92: the explicit meta_connections.id resolved by
+       * the dispatching validator via resolveActiveMetaConnectionId.
+       * The launcher loads this exact row (not a sibling) so the
+       * validator and the background worker always operate on the
+       * same connection. Nullable for legacy events dispatched before
+       * 31.0.92 — the launcher falls back to the resolver + audits.
+       */
+      connectionId?: string | null;
       // Phase 4b additions — caller's choice; the worker still
       // honors BOT_DRY_RUN as the kill switch. Older callers that
       // omit these get full backwards-compat ('mock' default).

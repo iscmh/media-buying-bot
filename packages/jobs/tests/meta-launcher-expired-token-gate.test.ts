@@ -32,8 +32,11 @@ describe('Polish-31.0.88: meta-ad-launcher expired-token gate', () => {
   });
 
   it('is gated to live mode only (not dry-run / mock)', () => {
+    // Polish-31.0.92: the gate moved into loadAndVerifyLaunchConnection.
+    // Mock-mode launches early-return BEFORE the expiry check:
+    //   if (input.effectiveMode !== 'live') return metaConn;
     const idx = SRC.indexOf('Meta token expired or imminently expiring');
     const before = SRC.slice(Math.max(0, idx - 400), idx);
-    expect(before).toMatch(/effective\s*===\s*'live'/);
+    expect(before).toMatch(/effectiveMode\s*!==\s*'live'/);
   });
 });

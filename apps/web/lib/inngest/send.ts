@@ -75,6 +75,13 @@ function resolveEventName(
 export async function sendMetaLaunchEvent(input: {
   userId: string;
   generationJobId: string;
+  /**
+   * Polish-31.0.92: the explicit meta_connections row to launch
+   * against. Required for live mode (the web + API callers resolve it
+   * via resolveActiveMetaConnectionId before firing). Pass null only
+   * for mock launches where no Meta call will be made.
+   */
+  connectionId: string | null;
   mode?: 'mock' | 'live';
   pageId?: string;
   offerUrl?: string;
@@ -115,6 +122,7 @@ export async function sendMetaLaunchEvent(input: {
     data: {
       userId: input.userId,
       generationJobId: input.generationJobId,
+      connectionId: input.connectionId,
       mode: input.mode,
       pageId: input.pageId,
       offerUrl: input.offerUrl,

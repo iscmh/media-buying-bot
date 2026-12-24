@@ -11,7 +11,13 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-const RESOLVER = readFileSync(resolve(__dirname, '../lib/meta/active-connection.ts'), 'utf8');
+// Polish-31.0.92: the resolver moved into @mbb/db so the Inngest
+// launcher can share it. The web file now re-exports from there.
+const RESOLVER = readFileSync(
+  resolve(__dirname, '../../../packages/db/src/meta-connection-resolver.ts'),
+  'utf8',
+);
+const WEB_RESOLVER = readFileSync(resolve(__dirname, '../lib/meta/active-connection.ts'), 'utf8');
 const RUNS_ACTIONS = readFileSync(resolve(__dirname, '../app/runs/[id]/actions.ts'), 'utf8');
 const LAUNCHES_ROUTE = readFileSync(resolve(__dirname, '../app/api/v1/launches/route.ts'), 'utf8');
 
@@ -38,6 +44,12 @@ describe('Polish-31.0.91: resolveActiveMetaConnectionId is OAuth-preferring', ()
   it('exports OAUTH_METHODS and isOauthMethod for shared use', () => {
     expect(RESOLVER).toMatch(/export const OAUTH_METHODS\b/);
     expect(RESOLVER).toMatch(/export function isOauthMethod\b/);
+    // Polish-31.0.92: the web file now re-exports the same symbols
+    // so apps/web imports keep working without touching @mbb/db
+    // directly.
+    expect(WEB_RESOLVER).toMatch(/OAUTH_METHODS/);
+    expect(WEB_RESOLVER).toMatch(/isOauthMethod/);
+    expect(WEB_RESOLVER).toMatch(/resolveActiveMetaConnectionId/);
   });
 });
 

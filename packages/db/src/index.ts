@@ -108,6 +108,13 @@ export {
 } from './api-rate-limit';
 
 export {
+  resolveActiveMetaConnectionId,
+  isOauthMethod,
+  OAUTH_METHODS,
+  type ConnectionMethod,
+} from './meta-connection-resolver';
+
+export {
   addCredits,
   addCreditsIdempotent,
   consumeReservation,

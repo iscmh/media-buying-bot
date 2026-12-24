@@ -371,6 +371,11 @@ async function launchApprovedActionImpl(input: LaunchApprovedInput): Promise<Lau
   // at connect time. Catches stale UI state (page deleted from Meta,
   // user revoked admin) BEFORE the launch hits Meta with a generic
   // "Invalid parameter".
+  //
+  // Polish-31.0.92: resolve the active connection once at the top of
+  // the live branch and forward its id all the way to the Inngest
+  // launcher, so validator and worker always operate on the same row.
+  let resolvedConnectionId: string | null = null;
   if (mode === 'live' && input.pageId) {
     // Polish-31.0.91: resolve the active connection via the shared
     // resolver (prefers OAuth rows over stale BYOK siblings). Without
@@ -378,12 +383,18 @@ async function launchApprovedActionImpl(input: LaunchApprovedInput): Promise<Lau
     // fb_login_user_oauth row could land on the wrong row and hit
     // "No Facebook Pages" even though the OAuth row has 3 pages.
     const active = await resolveActiveMetaConnectionId(user.id);
-    const conn = active
-      ? await db.query.metaConnections.findFirst({
-          where: eq(schema.metaConnections.id, active.id),
-          columns: { pages: true, accountCurrency: true, minDailyBudgetMinor: true },
-        })
-      : null;
+    if (!active) {
+      return {
+        ok: false,
+        errorMessage:
+          'No active Meta connection found. Reconnect Meta in Settings → Connections → Meta.',
+      };
+    }
+    resolvedConnectionId = active.id;
+    const conn = await db.query.metaConnections.findFirst({
+      where: eq(schema.metaConnections.id, active.id),
+      columns: { pages: true, accountCurrency: true, minDailyBudgetMinor: true },
+    });
     const pages = (conn?.pages ?? []) as Array<{ id: string; tasks?: string[] }>;
     if (pages.length === 0) {
       return {
@@ -482,6 +493,10 @@ async function launchApprovedActionImpl(input: LaunchApprovedInput): Promise<Lau
   await sendMetaLaunchEvent({
     userId: user.id,
     generationJobId: input.jobId,
+    // Polish-31.0.92: the explicit row id the validator landed on, so
+    // the launcher loads the same one (no silent switch to a sibling
+    // BYOK / OAuth row).
+    connectionId: resolvedConnectionId,
     mode,
     pageId: input.pageId,
     offerUrl: input.offerUrl,
