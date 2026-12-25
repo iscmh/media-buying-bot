@@ -1,6 +1,18 @@
-import { and, eq, inArray, isNull } from 'drizzle-orm';
-import { getAdInsights, type AdInsights, type LaunchMode } from '@mbb/meta-api';
-import { assertDailyLaunchBudgetCap, decryptSecret, getDb, logAuditEvent, schema } from '@mbb/db';
+import { and, eq, inArray } from 'drizzle-orm';
+import {
+  getAdInsights,
+  getMetaObjectStatus,
+  type AdInsights,
+  type LaunchMode,
+} from '@mbb/meta-api';
+import {
+  assertDailyLaunchBudgetCap,
+  decryptSecret,
+  getDb,
+  logAuditEvent,
+  resolveActiveMetaConnectionId,
+  schema,
+} from '@mbb/db';
 import { evaluatePerformance } from '@mbb/shared';
 import { inngest } from '../client';
 
@@ -15,29 +27,84 @@ import { inngest } from '../client';
  * pre-0.85 runs.
  */
 
-async function loadTokenForUser(
-  userId: string,
-): Promise<{ accessToken: string; connectionMethod: string | null }> {
+/**
+ * Polish-31.0.96: load a token by the specific meta_connections row id.
+ *
+ * Returns one of three outcomes:
+ *   - { kind: 'ok', ... }: connection is active, decrypted ok.
+ *   - { kind: 'revoked' }: the row exists but is revoked / deleted /
+ *     not status='active'. Caller must STOP polling this ad and mark
+ *     it polling_paused_awaiting_reconnect. Must NOT fall back to
+ *     another connection — the launcher used this specific row and
+ *     the user's other connections may belong to a different ad
+ *     account, business, or app.
+ *   - { kind: 'missing' }: the row was deleted entirely (ON DELETE
+ *     SET NULL left connection_id=NULL). Caller may fall back to
+ *     resolveActiveMetaConnectionId as a legacy safety net and audit
+ *     the fallback.
+ */
+async function loadTokenForConnectionId(
+  connectionId: string,
+): Promise<
+  | { kind: 'ok'; accessToken: string; connectionMethod: string | null }
+  | { kind: 'revoked'; reason: 'revoked' | 'deleted' | 'inactive' | 'no_token' }
+  | { kind: 'missing' }
+> {
   const db = getDb();
   const metaConn = await db.query.metaConnections.findFirst({
-    where: and(
-      eq(schema.metaConnections.userId, userId),
-      eq(schema.metaConnections.status, 'active'),
-      isNull(schema.metaConnections.revokedAt),
-    ),
-    columns: { accessTokenEncrypted: true, connectionMethod: true },
+    where: eq(schema.metaConnections.id, connectionId),
+    columns: {
+      accessTokenEncrypted: true,
+      connectionMethod: true,
+      status: true,
+      revokedAt: true,
+      deletedAt: true,
+    },
   });
-  if (!metaConn?.accessTokenEncrypted) {
-    return { accessToken: '', connectionMethod: metaConn?.connectionMethod ?? null };
-  }
+  if (!metaConn) return { kind: 'missing' };
+  if (metaConn.revokedAt) return { kind: 'revoked', reason: 'revoked' };
+  if (metaConn.deletedAt) return { kind: 'revoked', reason: 'deleted' };
+  if (metaConn.status !== 'active') return { kind: 'revoked', reason: 'inactive' };
+  if (!metaConn.accessTokenEncrypted) return { kind: 'revoked', reason: 'no_token' };
   try {
     return {
+      kind: 'ok',
       accessToken: await decryptSecret(metaConn.accessTokenEncrypted),
       connectionMethod: metaConn.connectionMethod ?? null,
     };
   } catch {
-    return { accessToken: '', connectionMethod: metaConn.connectionMethod ?? null };
+    return { kind: 'revoked', reason: 'no_token' };
   }
+}
+
+/**
+ * Legacy safety net for pre-0.96 rows (connection_id=NULL): fall back
+ * to the shared resolver. Never used when the row carries an explicit
+ * connection_id. An audit event fires on every fallback so operators
+ * can see the pattern decaying as 0.96 rows replace 0.95-and-earlier
+ * ones.
+ */
+async function loadTokenForUserFallback(
+  userId: string,
+): Promise<
+  | {
+      kind: 'ok';
+      accessToken: string;
+      connectionMethod: string | null;
+      resolvedConnectionId: string;
+    }
+  | { kind: 'none' }
+> {
+  const resolved = await resolveActiveMetaConnectionId(userId);
+  if (!resolved) return { kind: 'none' };
+  const token = await loadTokenForConnectionId(resolved.id);
+  if (token.kind !== 'ok') return { kind: 'none' };
+  return {
+    kind: 'ok',
+    accessToken: token.accessToken,
+    connectionMethod: token.connectionMethod,
+    resolvedConnectionId: resolved.id,
+  };
 }
 
 /**
@@ -152,6 +219,14 @@ export const pollAdPerformance = inngest.createFunction(
             mode: true,
             lastPolledAt: true,
             status: true,
+            // Polish-31.0.96: the launcher-written connectionId. NULL
+            // on pre-0.96 rows — the per-ad step below falls back to
+            // the shared resolver with an audit event.
+            connectionId: true,
+            // Polish-31.0.96: previous effective_status so the per-ad
+            // step can detect a transition and fire a Telegram ping
+            // only on the delta.
+            effectiveStatus: true,
           },
         });
         const ripe = ads.filter((a) => !a.lastPolledAt || a.lastPolledAt < cutoff);
@@ -206,10 +281,111 @@ export const pollAdPerformance = inngest.createFunction(
                 return { ok: false, reason: 'no meta_ad_id' };
               }
               const mode: LaunchMode = ad.mode === 'live' ? 'live' : 'mock';
-              // Polish-31.0.85 (Issue 1): decrypt the token INSIDE the
-              // step closure. `creds` never leaves this function scope,
-              // so the plaintext cannot land in Inngest's step output.
-              const creds = await loadTokenForUser(userId);
+              const db = getDb();
+
+              // Polish-31.0.96: connection scoping. Primary path:
+              // use the specific connection the launcher recorded
+              // on the row. Legacy path (pre-0.96 rows with
+              // connection_id=NULL): fall back to the shared
+              // resolver with an audit event, mirroring the
+              // Polish-31.0.92 launcher safety net.
+              //
+              // When the row's connection has been revoked /
+              // deleted / deactivated, we do NOT fall back to
+              // another connection — that would silently re-point
+              // polling at a different ad account and skew the
+              // insights numbers. Instead we mark the row
+              // polling_paused_awaiting_reconnect so the UI shows
+              // the operator exactly which ad is affected.
+              let creds: { accessToken: string; connectionMethod: string | null };
+              if (ad.connectionId) {
+                const token = await loadTokenForConnectionId(ad.connectionId);
+                if (token.kind === 'revoked') {
+                  await db
+                    .update(schema.launchedAds)
+                    .set({
+                      status: 'polling_paused_awaiting_reconnect',
+                      lastPolledAt: tickAt,
+                    })
+                    .where(eq(schema.launchedAds.id, ad.id));
+                  await logAuditEvent({
+                    userId,
+                    eventType: 'meta_poller_connection_revoked_skip',
+                    eventData: {
+                      launched_ad_id: ad.id,
+                      connection_id: ad.connectionId,
+                      reason: token.reason,
+                    },
+                  });
+                  return { ok: false, reason: `connection ${token.reason}` };
+                }
+                if (token.kind === 'missing') {
+                  // meta_connections row was hard-deleted — the
+                  // ON DELETE SET NULL FK nulled connection_id
+                  // behind the scenes, but this closure still has
+                  // the stale id. Treat as legacy fallback path.
+                  await logAuditEvent({
+                    userId,
+                    eventType: 'meta_poller_connection_row_missing',
+                    eventData: {
+                      launched_ad_id: ad.id,
+                      connection_id: ad.connectionId,
+                    },
+                  });
+                  const fallback = await loadTokenForUserFallback(userId);
+                  if (fallback.kind !== 'ok') {
+                    return { ok: false, reason: 'no fallback connection' };
+                  }
+                  creds = {
+                    accessToken: fallback.accessToken,
+                    connectionMethod: fallback.connectionMethod,
+                  };
+                } else {
+                  creds = {
+                    accessToken: token.accessToken,
+                    connectionMethod: token.connectionMethod,
+                  };
+                }
+              } else {
+                // Legacy pre-0.96 row. Fire an audit event so the
+                // pattern is visible and ops can backfill later.
+                await logAuditEvent({
+                  userId,
+                  eventType: 'meta_poller_legacy_row_no_connection_id',
+                  eventData: { launched_ad_id: ad.id },
+                });
+                const fallback = await loadTokenForUserFallback(userId);
+                if (fallback.kind !== 'ok') {
+                  return { ok: false, reason: 'no legacy fallback connection' };
+                }
+                creds = {
+                  accessToken: fallback.accessToken,
+                  connectionMethod: fallback.connectionMethod,
+                };
+              }
+
+              // Polish-31.0.96: sync effective_status alongside
+              // insights. Soft-fail the status fetch — the insights
+              // fetch below still runs so we don't lose snapshot
+              // data because Meta flaked on the status endpoint.
+              const statusResult = await getMetaObjectStatus({
+                userId,
+                accessToken: creds.accessToken,
+                connectionMethod: creds.connectionMethod,
+                objectId: ad.metaAdId,
+                mode,
+                includeAdReviewFeedback: true,
+              });
+              const previousEffectiveStatus = ad.effectiveStatus;
+              let currentEffectiveStatus: string | null = previousEffectiveStatus ?? null;
+              let currentConfiguredStatus: string | null = null;
+              let currentAdReviewFeedback: Record<string, unknown> | undefined;
+              if (statusResult.ok && statusResult.status) {
+                currentEffectiveStatus = statusResult.status.effectiveStatus;
+                currentConfiguredStatus = statusResult.status.configuredStatus;
+                currentAdReviewFeedback = statusResult.status.adReviewFeedback;
+              }
+
               const insightsResult = await getAdInsights({
                 userId,
                 accessToken: creds.accessToken,
@@ -230,14 +406,85 @@ export const pollAdPerformance = inngest.createFunction(
               }
               const m = insightsResult.insights;
 
-              const db = getDb();
               await db
                 .update(schema.launchedAds)
                 .set({
                   lastPolledAt: tickAt,
                   ...buildSnapshotUpdate(m, 'last_7d'),
+                  // Polish-31.0.96: write both statuses. Null-safe:
+                  // on a soft-failed status fetch we leave the
+                  // existing value by writing null-coalescing in
+                  // the UPDATE. Drizzle doesn't offer COALESCE
+                  // sugar here, so we conditionally include the
+                  // keys only when we got fresh values.
+                  ...(currentConfiguredStatus !== null
+                    ? { configuredStatus: currentConfiguredStatus }
+                    : {}),
+                  ...(statusResult.ok ? { effectiveStatus: currentEffectiveStatus } : {}),
                 })
                 .where(eq(schema.launchedAds.id, ad.id));
+
+              // Polish-31.0.96: audit transitions + Telegram ping
+              // on DISAPPROVED / WITH_ISSUES. We compare against
+              // the row-cached previous effective_status.
+              if (
+                statusResult.ok &&
+                currentEffectiveStatus &&
+                currentEffectiveStatus !== previousEffectiveStatus
+              ) {
+                await logAuditEvent({
+                  userId,
+                  eventType: 'meta_ad_effective_status_changed',
+                  eventData: {
+                    launched_ad_id: ad.id,
+                    previous_effective_status: previousEffectiveStatus,
+                    new_effective_status: currentEffectiveStatus,
+                  },
+                });
+                if (
+                  currentEffectiveStatus === 'DISAPPROVED' ||
+                  currentEffectiveStatus === 'WITH_ISSUES'
+                ) {
+                  const feedbackSummary = summarizeMetaFeedback(currentAdReviewFeedback);
+                  await step.sendEvent('effective-status-alert', {
+                    name: 'telegram/notify.requested',
+                    data: {
+                      userId,
+                      message:
+                        `⚠️ Ad ${ad.id.slice(0, 8)} is now ${currentEffectiveStatus}` +
+                        (previousEffectiveStatus ? ` (was ${previousEffectiveStatus})` : '') +
+                        (feedbackSummary ? `\nMeta feedback: ${feedbackSummary}` : '') +
+                        `\nOpen /launched for details.`,
+                      alertCategory: 'rejection_alerts_enabled',
+                    },
+                  });
+                }
+              }
+
+              // Polish-31.0.96: scale/kill evaluation is gated on
+              // effective_status. A PAUSED / DISAPPROVED /
+              // PENDING_REVIEW / WITH_ISSUES ad is not spending on
+              // Meta's side, so there's no useful kill / scale
+              // decision to make. Only ACTIVE is eligible. Legacy
+              // (effective_status=null) rows that managed a prior
+              // active launch get a one-cycle grace via the
+              // `legacy` branch below — we keep evaluating them
+              // until the first status fetch fills the column so
+              // operators aren't frozen out by the migration.
+              const effectiveForGate = currentEffectiveStatus;
+              const isLegacyNullEffective = effectiveForGate === null;
+              const isScaleKillEligible = effectiveForGate === 'ACTIVE' || isLegacyNullEffective;
+              if (!isScaleKillEligible) {
+                await logAuditEvent({
+                  userId,
+                  eventType: 'meta_ad_scale_skipped_ineffective_status',
+                  eventData: {
+                    launched_ad_id: ad.id,
+                    effective_status: effectiveForGate,
+                  },
+                });
+                return { ok: true, decision: 'skipped_by_effective_status' };
+              }
 
               // Decision engine.
               const decision = evaluatePerformance({
@@ -438,4 +685,36 @@ function humanCap(
     case 'remaining_daily_launch_cap':
       return 'remaining daily launch cap';
   }
+}
+
+/**
+ * Polish-31.0.96: a best-effort one-liner pulled out of Meta's
+ * ad_review_feedback blob for the Telegram DISAPPROVED / WITH_ISSUES
+ * ping. The full blob is stored on the row. Shape varies by Meta API
+ * version and feedback type: we try `global`, then
+ * `placement_specific`, then flat string fields. Undefined when no
+ * string content is available (rare — Meta usually populates one).
+ */
+function summarizeMetaFeedback(feedback: Record<string, unknown> | undefined): string | undefined {
+  if (!feedback || typeof feedback !== 'object') return undefined;
+  const global = feedback['global'];
+  if (global && typeof global === 'object') {
+    for (const v of Object.values(global as Record<string, unknown>)) {
+      if (typeof v === 'string' && v) return v.slice(0, 200);
+    }
+  }
+  const placement = feedback['placement_specific'];
+  if (placement && typeof placement === 'object') {
+    for (const p of Object.values(placement as Record<string, unknown>)) {
+      if (p && typeof p === 'object') {
+        for (const v of Object.values(p as Record<string, unknown>)) {
+          if (typeof v === 'string' && v) return v.slice(0, 200);
+        }
+      }
+    }
+  }
+  for (const v of Object.values(feedback)) {
+    if (typeof v === 'string' && v) return v.slice(0, 200);
+  }
+  return undefined;
 }

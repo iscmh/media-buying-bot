@@ -8,6 +8,7 @@ import {
   deleteAdSet,
   effectiveLaunchMode,
   fetchMetaVideoThumbnail,
+  getMetaObjectStatus,
   pollMetaVideoReady,
   uploadAdImage,
   uploadAdVideo,
@@ -1143,6 +1144,43 @@ export const metaAdLauncher = inngest.createFunction(
                 );
               }
 
+              // Polish-31.0.96: fetch effective_status immediately
+              // after the ad is created. FORCED_STATUS_PAUSED means
+              // configured_status is ALWAYS 'PAUSED' right after
+              // create (we told Meta so); effective_status is
+              // typically 'PENDING_REVIEW' until Meta's review
+              // pipeline flips it to ACTIVE / DISAPPROVED /
+              // WITH_ISSUES over the next 5-30 minutes. The
+              // performance poller picks up later transitions on
+              // every tick.
+              //
+              // Include ad_review_feedback for ads so a same-cycle
+              // DISAPPROVED (rare but possible) surfaces the Meta
+              // explanation without a second round trip. Soft-fail
+              // if the status fetch errors — the launch itself
+              // succeeded, so we persist what we know and let the
+              // poller fill in the rest.
+              const adStatusResult =
+                effective === 'live'
+                  ? await getMetaObjectStatus({
+                      userId,
+                      accessToken: creds.accessToken,
+                      connectionMethod: creds.connectionMethod,
+                      objectId: ad.id,
+                      mode: callerMode,
+                      includeAdReviewFeedback: true,
+                    })
+                  : null;
+              const configuredStatusAtLaunch = 'PAUSED';
+              const effectiveStatusAtLaunch =
+                adStatusResult?.ok && adStatusResult.status
+                  ? adStatusResult.status.effectiveStatus
+                  : null;
+              const adReviewFeedbackAtLaunch =
+                adStatusResult?.ok && adStatusResult.status?.adReviewFeedback
+                  ? adStatusResult.status.adReviewFeedback
+                  : undefined;
+
               // Persist row + audit.
               const db = getDb();
               await db.insert(schema.launchedAds).values({
@@ -1161,7 +1199,30 @@ export const metaAdLauncher = inngest.createFunction(
                 // live) vs active (real-live; ad is still PAUSED on Meta,
                 // 'active' here means it exists on Meta's side).
                 status: effective === 'mock' ? 'dry_run' : 'active',
+                // Polish-31.0.96: see @mbb/meta-api/status for why we
+                // persist both signals. configured_status is always
+                // 'PAUSED' right after a successful create — we
+                // forced the status on Meta. effective_status is
+                // null when the follow-up fetch errored; the poller
+                // backfills.
+                configuredStatus: configuredStatusAtLaunch,
+                effectiveStatus: effectiveStatusAtLaunch,
+                // Polish-31.0.96: persist the specific connection the
+                // launcher used so the poller can scope its Graph
+                // calls to the same row. See Polish-31.0.92 for the
+                // analogous explicit-connectionId plumbing on the
+                // launcher side.
+                connectionId: ctx.connectionId,
                 mode: callerMode,
+                // Polish-31.0.96: store Meta's ad_review_feedback (if
+                // present) under a dedicated key so the UI can
+                // expand it on a DISAPPROVED row without parsing the
+                // raw-response error blob. Null when the follow-up
+                // fetch didn't return one (the usual
+                // PENDING_REVIEW case).
+                metaResponseRaw: adReviewFeedbackAtLaunch
+                  ? { ad_review_feedback: adReviewFeedbackAtLaunch }
+                  : undefined,
               });
               await logAuditEvent({
                 userId,
@@ -1255,6 +1316,16 @@ export const metaAdLauncher = inngest.createFunction(
                 optimizationGoal: ctx.optimizationGoal,
                 placementType: ctx.placementType,
                 status: rejectedByMeta ? 'rejected_by_meta' : 'launch_failed',
+                // Polish-31.0.96: the launcher-side status snapshot for
+                // a failed row is "we tried to create PAUSED on Meta
+                // but didn't get a usable id." configured_status is
+                // PAUSED when Meta accepted the earlier calls of the
+                // pipeline (there IS a campaign / ad set id), null
+                // when nothing was created. effective_status stays
+                // null — Meta never reported one.
+                configuredStatus: persistCampaignId ? 'PAUSED' : null,
+                effectiveStatus: null,
+                connectionId: ctx.connectionId,
                 mode: callerMode,
                 errorMessage,
                 metaResponseRaw,

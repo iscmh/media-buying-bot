@@ -1,5 +1,6 @@
 import { integer, jsonb, numeric, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 import { concepts } from './concepts';
+import { metaConnections } from './connections';
 import { launchedAdStatusEnum } from './enums';
 import { generatedCreatives, generationJobs } from './generation';
 import { users } from './users';
@@ -39,6 +40,33 @@ export const launchedAds = pgTable('launched_ads', {
   placementType: text('placement_type').notNull(),
 
   status: launchedAdStatusEnum('status').notNull().default('dry_run'),
+  // Polish-31.0.96: Meta tracks TWO statuses per campaign / ad set /
+  // ad in Graph API v27.0:
+  //   - configured_status (aka `status` in Meta responses) = what the
+  //     advertiser set (ACTIVE, PAUSED, DELETED, ARCHIVED).
+  //   - effective_status = what Meta's review + account state
+  //     produces (ACTIVE, PAUSED, PENDING_REVIEW, DISAPPROVED,
+  //     WITH_ISSUES, IN_PROCESS, CAMPAIGN_PAUSED, ADSET_PAUSED, ...).
+  //
+  // Pre-0.96 the single `status` column above stored 'active' after a
+  // successful live launch even when Meta had the ad PAUSED +
+  // DISAPPROVED, which was wrong on two counts. These nullable text
+  // columns carry both signals verbatim from Meta so the UI + kill/
+  // scale evaluator can render them accurately. Readers prefer the
+  // new columns when non-null and fall back to `status` + the legacy
+  // computed display for pre-0.96 rows. See migration 0051.
+  configuredStatus: text('configured_status'),
+  effectiveStatus: text('effective_status'),
+  // Polish-31.0.96: the specific meta_connections row used at launch.
+  // Polish-31.0.92 made the launcher pass an explicit connectionId
+  // through Inngest; the poller now reads the SAME connection off this
+  // row instead of re-resolving (which could land on a different row
+  // in a BYOK + OAuth coexistence). NULL only for pre-0.96 rows — the
+  // poller falls back to resolveActiveMetaConnectionId with an audit
+  // event in that case.
+  connectionId: uuid('connection_id').references(() => metaConnections.id, {
+    onDelete: 'set null',
+  }),
   // Mirror of generation_jobs.mode — 'mock' in 4a, 'live' once 4b flips
   // BOT_DRY_RUN to false.
   mode: text('mode').notNull().default('mock'),

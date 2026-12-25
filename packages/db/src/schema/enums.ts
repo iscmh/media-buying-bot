@@ -159,4 +159,11 @@ export const launchedAdStatusEnum = pgEnum('launched_ad_status', [
   // polled in 24h+ AND are older than 14 days. Excluded from the
   // poll-ad-performance loop + /launched list.
   'archived',
+  // Polish-31.0.96: the specific meta_connection the launcher used
+  // for this ad has been revoked / deleted / deactivated. The poller
+  // moves the row here instead of silently re-pointing at a different
+  // connection (which could belong to a different ad account, skewing
+  // insights). Added via migration 0051 as an ALTER TYPE ADD VALUE —
+  // additive only.
+  'polling_paused_awaiting_reconnect',
 ]);

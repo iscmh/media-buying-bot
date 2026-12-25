@@ -3,7 +3,7 @@ import { and, desc, eq, inArray, not } from 'drizzle-orm';
 import { ArrowDown, ArrowUp, Rocket } from 'lucide-react';
 import { getDb, schema } from '@mbb/db';
 import { ASSUMED_CONVERSION_VALUE_USD } from '@mbb/shared';
-import { Badge, type BadgeVariant } from '@/components/ui/badge';
+import { Badge } from '@/components/ui/badge';
 import {
   Table,
   TableBody,
@@ -18,6 +18,10 @@ import { EmptyState } from '@/components/shell/empty-state';
 import { PageHeader } from '@/components/shell/page-header';
 import { roiTone, roiRowClass, roiTextClass } from '@/components/ui/roi-tone';
 import { formatDateTime } from '@/lib/format/date';
+import {
+  computeDisplayStatus as computeEffectiveDisplayStatus,
+  type DisplayStatus,
+} from '@/lib/meta/effective-status';
 import { requireOnboardingComplete } from '@/lib/onboarding-gate';
 import { cn } from '@/lib/utils';
 import { ApprovalButtons } from './_components/approval-buttons';
@@ -261,7 +265,17 @@ export default async function LaunchedAdsPage({ searchParams }: Props) {
                 const roas = roasResult.value;
                 const roasIsEstimate = roasResult.isEstimate;
                 const tone = roiTone({ spendUsd: spend ?? 0, roas });
-                const displayStatus = computeDisplayStatus(row);
+                // Polish-31.0.96: use the shared effective-status
+                // mapping so the chip reflects what Meta actually
+                // has. Pre-0.96 computeDisplayStatus returned
+                // 'active' for a successfully-launched row even
+                // when Meta had the ad PAUSED + DISAPPROVED — the
+                // test-ad bug this release fixes.
+                const effectiveDisplay = computeEffectiveDisplayStatus({
+                  dbStatus: row.status,
+                  effectiveStatus: row.effectiveStatus,
+                });
+                const legacyRecoLabel = computeDisplayStatus(row);
                 const isKillReco = row.killRecommendedAt != null && row.status !== 'killed';
                 const isScaleReco = row.scaleRecommendedAt != null;
 
@@ -314,11 +328,30 @@ export default async function LaunchedAdsPage({ searchParams }: Props) {
                     </TableCell>
                     <TableCell>
                       <div className="flex flex-col gap-1">
-                        <Badge variant={statusVariant(displayStatus)}>
-                          {displayStatus.replace(/_/g, ' ')}
-                        </Badge>
-                        {(displayStatus === 'rejected_by_meta' ||
-                          displayStatus === 'launch_failed') &&
+                        <Badge variant={effectiveDisplay.variant}>{effectiveDisplay.label}</Badge>
+                        {/* Polish-31.0.96: only kill_recommended /
+                            scale_recommended are DB-computed badges
+                            now — other states come from
+                            effective_status via the shared helper. */}
+                        {legacyRecoLabel === 'kill_recommended' && (
+                          <Badge variant="warning">kill recommended</Badge>
+                        )}
+                        {legacyRecoLabel === 'scale_recommended' && (
+                          <Badge variant="outline">scale recommended</Badge>
+                        )}
+                        {/* Polish-31.0.96: expand ad_review_feedback
+                            for DISAPPROVED / WITH_ISSUES /
+                            PENDING_REVIEW rows when we have one. The
+                            launcher + poller persist it under
+                            meta_response_raw.ad_review_feedback. */}
+                        {effectiveDisplay.showsFeedbackHint && (
+                          <AdReviewFeedbackHint
+                            rawResponse={row.metaResponseRaw}
+                            displayStatus={effectiveDisplay}
+                          />
+                        )}
+                        {(legacyRecoLabel === 'rejected_by_meta' ||
+                          legacyRecoLabel === 'launch_failed') &&
                           row.errorMessage && (
                             <>
                               <p className="text-fg-muted mt-1 font-mono text-xs leading-snug">
@@ -487,26 +520,6 @@ function computeDisplayStatus(row: {
   return row.status;
 }
 
-function statusVariant(status: string): BadgeVariant {
-  switch (status) {
-    case 'active':
-    case 'scaled':
-      return 'success';
-    case 'killed':
-    case 'rejected_by_meta':
-    case 'launch_failed':
-      return 'destructive';
-    case 'kill_recommended':
-    case 'paused':
-    case 'awaiting_approval':
-      return 'warning';
-    case 'scale_recommended':
-      return 'outline';
-    default:
-      return 'outline';
-  }
-}
-
 function truncateMiddle(s: string, max: number): string {
   if (s.length <= max) return s;
   const head = Math.ceil(max / 2) - 1;
@@ -601,4 +614,71 @@ function SortableHead({
       </Link>
     </TableHead>
   );
+}
+
+/**
+ * Polish-31.0.96: render a compact summary of Meta's ad_review_feedback
+ * for a DISAPPROVED / WITH_ISSUES / PENDING_REVIEW row. The launcher +
+ * poller persist the structured blob under
+ * meta_response_raw.ad_review_feedback; this component extracts the
+ * first human-readable string it can find and renders the full blob
+ * in a <details> for operators that need the structured form.
+ */
+function AdReviewFeedbackHint({
+  rawResponse,
+  displayStatus,
+}: {
+  rawResponse: Record<string, unknown> | null;
+  displayStatus: DisplayStatus;
+}) {
+  const feedback =
+    rawResponse && typeof rawResponse === 'object'
+      ? (rawResponse as { ad_review_feedback?: Record<string, unknown> }).ad_review_feedback
+      : undefined;
+  if (!feedback) {
+    // Pending review with no feedback yet is common — give operators
+    // a small hint rather than silently rendering nothing.
+    if (displayStatus.label === 'Pending review') {
+      return (
+        <p className="text-fg-muted mt-1 text-xs leading-snug">
+          Meta is still reviewing this ad. Typical review window is 5–30 minutes.
+        </p>
+      );
+    }
+    return null;
+  }
+  const summary = extractFeedbackSummary(feedback);
+  return (
+    <details className="mt-1">
+      <summary className="text-fg-muted cursor-pointer text-xs leading-snug">
+        {summary ?? 'Meta ad review feedback'}
+      </summary>
+      <pre className="text-fg-muted mt-1 max-h-48 overflow-auto rounded bg-black/40 p-2 font-mono text-[10px] leading-snug">
+        {JSON.stringify(feedback, null, 2)}
+      </pre>
+    </details>
+  );
+}
+
+function extractFeedbackSummary(feedback: Record<string, unknown>): string | undefined {
+  const global = feedback['global'];
+  if (global && typeof global === 'object') {
+    for (const v of Object.values(global as Record<string, unknown>)) {
+      if (typeof v === 'string' && v) return v.slice(0, 200);
+    }
+  }
+  const placement = feedback['placement_specific'];
+  if (placement && typeof placement === 'object') {
+    for (const p of Object.values(placement as Record<string, unknown>)) {
+      if (p && typeof p === 'object') {
+        for (const v of Object.values(p as Record<string, unknown>)) {
+          if (typeof v === 'string' && v) return v.slice(0, 200);
+        }
+      }
+    }
+  }
+  for (const v of Object.values(feedback)) {
+    if (typeof v === 'string' && v) return v.slice(0, 200);
+  }
+  return undefined;
 }

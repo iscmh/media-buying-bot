@@ -37,6 +37,12 @@ export {
   type GetAdInsightsResult,
 } from './insights';
 export {
+  getMetaObjectStatus,
+  type GetMetaStatusInput,
+  type GetMetaStatusResult,
+  type MetaObjectStatus,
+} from './status';
+export {
   pauseAd,
   scaleAdBudget,
   type PauseAdInput,
