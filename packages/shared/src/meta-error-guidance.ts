@@ -105,9 +105,9 @@ const CATEGORY_PATTERNS: Record<Exclude<MetaErrorCategory, 'other' | 'safety_lay
       guidance: {
         title: 'Meta requires the Advantage Audience field to be set explicitly',
         diagnosis:
-          "Meta made targeting_automation.advantage_audience a required field on every ad-set create — it can't be omitted. Polish-28.4.4 Commit 102 always sends this now; if you still see the error, you're on an older deploy.",
+          "Meta made targeting_automation.advantage_audience a required field on every ad-set create — it can't be omitted. The launcher sends it on every create; if you still see the error, the deploy is out of date.",
         fixes: [
-          'Confirm /api/health shows POLISH_VERSION 28.4.4 or higher.',
+          'Check that /api/health reports a recent release version.',
           'Retry the launch. The Advantage Audience toggle in the launch form drives the value we send.',
         ],
       },

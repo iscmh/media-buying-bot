@@ -21,9 +21,11 @@ export const TOS_SECTIONS: TosSection[] = [
     ],
   },
   {
-    heading: 'You bring your own Meta credentials',
+    heading: 'How you connect your Meta account',
     body: [
-      "We don't ask for your Facebook password and we don't take ownership of your Meta accounts. You create your own Meta Developer App, generate your own long-lived access token, and paste it here. We store the token encrypted and use it to make API calls on your behalf. You can revoke it at any time from the Meta Developer Console; doing so disconnects you from the platform immediately.",
+      "We don't ask for your Facebook password and we don't take ownership of your Meta accounts. The primary flow is Facebook Login for Business: you click Connect with Facebook on the Settings → Connections page, Meta shows the standard consent screen for the scopes our app requests (ads_management, ads_read, business_management, pages_show_list, pages_read_engagement), and Meta returns a Business Integration System User token issued under the Ads Bot Meta app. We store that token encrypted and use it to make Marketing API calls on your behalf — nothing more. Revoke it at any time from Meta Business Settings → Business Integrations → Ads Bot; the platform treats the revoke as an immediate disconnect and stops all automation.",
+      'During Meta App Review, operator-allowlisted accounts may connect via a user-access-token flow (Facebook Login with an identical scope set) instead of Business Integration. The token is still issued under the Ads Bot Meta app and stored encrypted exactly the same way.',
+      'Historical note: earlier releases supported manual token paste (bring-your-own-token, with the customer creating their own Meta Developer App). That path remains only as an administrator-only fallback for operator troubleshooting; new customer connections flow through Facebook Login for Business.',
     ],
   },
   {

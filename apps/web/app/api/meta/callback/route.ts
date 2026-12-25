@@ -129,7 +129,20 @@ interface DebugTokenResponse {
   error?: { message?: string; code?: number; type?: string };
 }
 
-const REQUIRED_SCOPES: readonly string[] = ['ads_management', 'business_management'];
+// Polish-31.0.97: expanded to the 5 scopes Meta App Review approves for
+// an ad-launching integration. ads_read is implicit under ads_management
+// but Meta's granular grants surface it independently; pages_show_list +
+// pages_read_engagement enable the /me/accounts page-access-token path
+// the launcher uses to attach a Page to video ads (required for Reels
+// and in-stream placements). Checked on BOTH BISU and USER OAuth
+// callbacks — missing any of these fails closed.
+const REQUIRED_SCOPES: readonly string[] = [
+  'ads_management',
+  'ads_read',
+  'business_management',
+  'pages_show_list',
+  'pages_read_engagement',
+];
 
 interface AdAccountItem {
   id: string;

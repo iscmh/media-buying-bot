@@ -22,10 +22,14 @@ export const SafetyEnvSchema = z.object({
   BOT_DRY_RUN: boolish.default(true),
   PLATFORM_DAILY_SPEND_CEILING_USD: z.coerce.number().positive().default(500),
   META_RATE_LIMIT_INTERNAL_CAP_PCT: z.coerce.number().min(1).max(100).default(60),
+  // Polish-31.0.97: default aligned with META_GRAPH_API_VERSION_DEFAULT
+  // (v27.0). Prefer metaGraphApiVersion() from @mbb/shared/meta-config
+  // in new code — this env schema is kept for backwards-compat with
+  // deployments that already set META_API_VERSION explicitly.
   META_API_VERSION: z
     .string()
     .regex(/^v\d+\.\d+$/)
-    .default('v21.0'),
+    .default('v27.0'),
 });
 
 export const TelegramEnvSchema = z.object({

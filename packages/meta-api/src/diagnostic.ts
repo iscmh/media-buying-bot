@@ -23,7 +23,8 @@
  * right primitive here.
  */
 
-const META_API_VERSION = 'v20.0';
+import { metaGraphApiVersion } from '@mbb/shared';
+
 const META_TIMEOUT_MS = 15_000;
 
 /** account_status codes returned by Meta on /act_<id>?fields=account_status. */
@@ -114,7 +115,7 @@ export async function diagnoseAdAccount(input: {
     'age',
   ].join(',');
 
-  const url = `https://graph.facebook.com/${META_API_VERSION}/${input.adAccountId}?fields=${fields}`;
+  const url = `https://graph.facebook.com/${metaGraphApiVersion()}/${input.adAccountId}?fields=${fields}`;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), META_TIMEOUT_MS);
 
@@ -301,7 +302,7 @@ export async function diagnoseAdAccount(input: {
   // Phase 2: can this token list campaigns? Ultimate "can I launch?" probe.
   let canListCampaigns: boolean | null = null;
   try {
-    const listUrl = `https://graph.facebook.com/${META_API_VERSION}/${input.adAccountId}/campaigns?limit=1&fields=id,name`;
+    const listUrl = `https://graph.facebook.com/${metaGraphApiVersion()}/${input.adAccountId}/campaigns?limit=1&fields=id,name`;
     const listCtl = new AbortController();
     const listTimeout = setTimeout(() => listCtl.abort(), META_TIMEOUT_MS);
     try {

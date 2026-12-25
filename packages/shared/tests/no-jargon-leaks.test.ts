@@ -74,6 +74,11 @@ const ALLOWLISTED_FILES = new Set<string>([
   'cost-estimation.ts',
   // Barrel re-exports include internal file paths.
   'index.ts',
+  // Polish-31.0.97: persona-synthesizer imports types from
+  // polish23-vision-analysis; the module specifier string ("./polish23-
+  // vision-analysis") looks like a jargon leak but never reaches a
+  // user-facing surface — it's an import path baked into the bundle.
+  'persona-synthesizer.ts',
   // Provider descriptor keys ('makeugc', 'wavespeed_ai') are internal
   // enum identifiers used to map to display labels. Display text (label,
   // description, hint) has been cleaned; adding a new user-visible

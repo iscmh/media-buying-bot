@@ -1,6 +1,6 @@
 import 'server-only';
 import { logMetaApiCall } from '@mbb/db';
-import { META_REQUIRED_SCOPES } from '@mbb/shared';
+import { META_REQUIRED_SCOPES, metaGraphApiVersion } from '@mbb/shared';
 import { sanitizeException } from './sanitize-response';
 import type { AdAccountRow, BusinessRow, DebugTokenData, MetaPageRow } from './types';
 
@@ -16,12 +16,14 @@ import type { AdAccountRow, BusinessRow, DebugTokenData, MetaPageRow } from './t
  *
  * Pure types/labels live in ./types.ts so client components can import them.
  *
- * API version: v21.0
+ * API version: resolved via metaGraphApiVersion() (Polish-31.0.97; single
+ * source of truth is packages/shared/src/meta-config.ts → v27.0 default).
  * Integration date: 2025-05-01
  */
 
-const META_API_VERSION = process.env.META_API_VERSION ?? 'v21.0';
-const META_BASE = `https://graph.facebook.com/${META_API_VERSION}`;
+function metaBase(): string {
+  return `https://graph.facebook.com/${metaGraphApiVersion()}`;
+}
 
 interface MetaGet<T> {
   ok: true;
@@ -42,7 +44,7 @@ async function get<T>(
   accessToken: string,
   query?: Record<string, string>,
 ): Promise<MetaResult<T>> {
-  const url = new URL(`${META_BASE}${endpoint}`);
+  const url = new URL(`${metaBase()}${endpoint}`);
   if (query) {
     for (const [k, v] of Object.entries(query)) url.searchParams.set(k, v);
   }
@@ -233,7 +235,7 @@ export async function revokeMetaToken(
   userId: string,
   token: string,
 ): Promise<{ ok: boolean; status: number }> {
-  const url = `${META_BASE}/me/permissions`;
+  const url = `${metaBase()}/me/permissions`;
   const t0 = Date.now();
   let status = 0;
   let body: unknown = null;

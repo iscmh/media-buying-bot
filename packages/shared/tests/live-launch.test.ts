@@ -133,6 +133,7 @@ function baseline(overrides: Partial<Record<string, unknown>>) {
     scaleMinSpendUsd: 20,
     scaleIncrementPct: 50,
     scaleMaxDailyBudgetUsd: 100,
+    assumedConversionValueUsd: 50,
     dailySummaryEnabled: true,
     dailySummaryHourLocal: 9,
     timezone: 'America/New_York',

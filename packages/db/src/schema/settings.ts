@@ -129,6 +129,15 @@ export const userSettings = pgTable('user_settings', {
   // first FOUNDING_MEMBER_CAP users (see @mbb/shared/safety.ts).
   isFoundingMember: boolean('is_founding_member').notNull().default(false),
 
+  // Polish-31.0.97: Meta App Review reviewer-account flag. Set by the
+  // /admin/reviewer-account admin page when provisioning the Facebook
+  // reviewer's account. Grants ONLY the billing-bypass (identical
+  // behavior to is_founding_member in that respect). NOT an admin
+  // grant — reviewer sees only their own data via standard RLS, and
+  // every automation gate (launcher connectionId check, fail-closed
+  // placement validation, FORCED_STATUS_PAUSED) still fires normally.
+  isMetaReviewer: boolean('is_meta_reviewer').notNull().default(false),
+
   // Phase 3f — HeyGen Avatar Mode defaults. The UGC pipeline reads
   // default_heygen_avatar_id on every generation; if NULL, falls back
   // to HEYGEN_DEFAULT_AVATAR_ID env var; if both unset, throws a

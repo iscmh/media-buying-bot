@@ -20,6 +20,10 @@ import { subscriptions } from './schema/whop';
 
 export type SubscriptionGateReason =
   | 'founding_member'
+  // Polish-31.0.97: Meta App Review reviewer account billing bypass.
+  // Same effect as founding_member on this gate; separate reason tag
+  // so audit log + settings UI can distinguish the two.
+  | 'meta_reviewer'
   | 'active'
   | 'no_subscription'
   | 'past_due'
@@ -37,13 +41,16 @@ export interface SubscriptionGateResult {
 export async function checkActiveSubscription(userId: string): Promise<SubscriptionGateResult> {
   const db = getDb();
 
-  // 1. Founding-member bypass.
+  // 1. Founding-member + Meta-reviewer billing bypass.
   const settings = await db.query.userSettings.findFirst({
     where: eq(userSettings.userId, userId),
-    columns: { isFoundingMember: true },
+    columns: { isFoundingMember: true, isMetaReviewer: true },
   });
   if (settings?.isFoundingMember) {
     return { hasAccess: true, reason: 'founding_member', isFoundingMember: true };
+  }
+  if (settings?.isMetaReviewer) {
+    return { hasAccess: true, reason: 'meta_reviewer', isFoundingMember: false };
   }
 
   // 2. Most recent subscription row.

@@ -68,8 +68,11 @@ export default async function DataDeletionStatusPage({ searchParams }: Props) {
           </p>
           <p className="text-fg-muted mt-4 text-sm">
             Your Ads Bot concepts and generated creatives were <em>not</em> deleted — those are your
-            content, separate from Meta Platform Data. To delete those, use{' '}
-            <code className="font-mono">Account Settings → Delete Account</code> in Ads Bot.
+            content, separate from Meta Platform Data. To delete those, go to{' '}
+            <a href="/settings/account" className="underline">
+              Settings → Account
+            </a>{' '}
+            in Ads Bot and click <strong>Delete my account</strong>.
           </p>
           <p className="text-fg-muted mt-4 text-xs">
             Reference code: <code className="font-mono">{code}</code>
@@ -83,8 +86,8 @@ export default async function DataDeletionStatusPage({ searchParams }: Props) {
 
       <p className="text-fg-subtle mt-8 text-xs">
         If you have questions, contact support at{' '}
-        <a href="mailto:support@ads-bot.com" className="underline">
-          support@ads-bot.com
+        <a href="mailto:denis@clicking.gg" className="underline">
+          denis@clicking.gg
         </a>
         .
       </p>

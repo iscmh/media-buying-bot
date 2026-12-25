@@ -201,7 +201,7 @@ export async function submitRawUgcAction(input: SubmitRawUgcInput): Promise<Subm
       },
     });
     eventIds = result.ids ?? [];
-    console.log(
+    console.info(
       `[admin/raw-ugc] dispatched polish32-vidlab-variant.requested ` +
         `jobId=${jobId} eventIds=${JSON.stringify(eventIds)}`,
     );

@@ -1,9 +1,31 @@
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { logMetaApiCall } from '@mbb/db';
 import type { MetaOptimizationGoal, MetaPlacementType } from '@mbb/shared';
-import { checkBudgetMeetsMetaMinimum } from '@mbb/shared';
+import { checkBudgetMeetsMetaMinimum, metaGraphApiVersion } from '@mbb/shared';
 import { callMeta } from './client';
 import { assertValidPlacementValues } from './placements';
+
+/**
+ * Polish-31.0.97: graph-video and read-only /{video_id} endpoints bypass
+ * callMeta (which only talks to graph.facebook.com proper for spend-
+ * safety-gated mutations). This helper applies the same appsecret_proof
+ * scoping rule as client.ts: ONLY for tokens issued by our Meta app
+ * (fb_login_business BISU or fb_login_user_oauth USER), never for
+ * legacy BYOK tokens whose originating app may not be ours.
+ */
+function appendAppsecretProof(
+  url: URL,
+  accessToken: string,
+  connectionMethod?: string | null,
+): void {
+  const appSecret = process.env['META_APP_SECRET'];
+  const shouldAppend =
+    connectionMethod === 'fb_login_business' || connectionMethod === 'fb_login_user_oauth';
+  if (shouldAppend && appSecret && accessToken) {
+    const proof = createHmac('sha256', appSecret).update(accessToken).digest('hex');
+    url.searchParams.set('appsecret_proof', proof);
+  }
+}
 
 /**
  * Phase 4a → 4b: mock + real Meta launch CRUD.
@@ -722,8 +744,13 @@ function extractImageHash(body: unknown): string | null {
 // URL including Supabase signed URLs.
 // =========================================================================
 
+// Polish-31.0.97: graph-video uses a DIFFERENT host than graph.facebook.com,
+// which is why these three helpers (uploadAdVideo / pollMetaVideoReady /
+// fetchMetaVideoThumbnail) cannot route through callMeta. The Graph API
+// version is now resolved via metaGraphApiVersion() to stay in lockstep
+// with the rest of the codebase; appsecret_proof is applied below via
+// appendAppsecretProof() with the same scoping as client.ts.
 const GRAPH_VIDEO_BASE = 'https://graph-video.facebook.com';
-const META_API_VERSION = process.env.META_API_VERSION ?? 'v21.0';
 
 export interface UploadAdVideoInput {
   userId: string;
@@ -778,7 +805,9 @@ export async function uploadAdVideo(input: UploadAdVideoInput): Promise<UploadAd
   // Live: hit graph-video.facebook.com (NOT graph.facebook.com). file_url
   // tells Meta to fetch the video itself, which works for any publicly
   // resolvable URL including Supabase signed URLs (~1h validity).
-  const url = `${GRAPH_VIDEO_BASE}/${META_API_VERSION}${endpoint}`;
+  const parsedUrl = new URL(`${GRAPH_VIDEO_BASE}/${metaGraphApiVersion()}${endpoint}`);
+  appendAppsecretProof(parsedUrl, input.accessToken, input.connectionMethod);
+  const url = parsedUrl.toString();
   const form = new URLSearchParams();
   form.set('file_url', input.videoUrl);
   form.set('access_token', input.accessToken);
@@ -857,10 +886,13 @@ export async function pollMetaVideoReady(
   while (Date.now() < deadline) {
     let res: Response;
     try {
-      res = await fetch(
-        `https://graph.facebook.com/${META_API_VERSION}/${input.videoId}?fields=status&access_token=${encodeURIComponent(input.accessToken)}`,
-        { method: 'GET' },
+      const pollUrl = new URL(
+        `https://graph.facebook.com/${metaGraphApiVersion()}/${input.videoId}`,
       );
+      pollUrl.searchParams.set('fields', 'status');
+      pollUrl.searchParams.set('access_token', input.accessToken);
+      appendAppsecretProof(pollUrl, input.accessToken, input.connectionMethod);
+      res = await fetch(pollUrl.toString(), { method: 'GET' });
     } catch (err) {
       return {
         ok: false,
@@ -919,10 +951,13 @@ export async function fetchMetaVideoThumbnail(
 ): Promise<FetchMetaVideoThumbnailResult> {
   let res: Response;
   try {
-    res = await fetch(
-      `https://graph.facebook.com/${META_API_VERSION}/${input.videoId}/thumbnails?fields=uri,is_preferred&access_token=${encodeURIComponent(input.accessToken)}`,
-      { method: 'GET' },
+    const thumbUrl = new URL(
+      `https://graph.facebook.com/${metaGraphApiVersion()}/${input.videoId}/thumbnails`,
     );
+    thumbUrl.searchParams.set('fields', 'uri,is_preferred');
+    thumbUrl.searchParams.set('access_token', input.accessToken);
+    appendAppsecretProof(thumbUrl, input.accessToken, input.connectionMethod);
+    res = await fetch(thumbUrl.toString(), { method: 'GET' });
   } catch (err) {
     return {
       ok: false,

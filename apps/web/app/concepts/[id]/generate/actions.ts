@@ -486,7 +486,7 @@ async function dispatchPolish32Direct(input: {
   const { jobId, conceptId, userId, mode } = input;
   const db = getDb();
 
-  console.log('[dispatch] polish32 start', { jobId, conceptId, userId, mode });
+  console.info('[dispatch] polish32 start', { jobId, conceptId, userId, mode });
 
   const markFailed = async (stage: string, message: string): Promise<void> => {
     try {
@@ -541,7 +541,7 @@ async function dispatchPolish32Direct(input: {
   // Reuse cached analysis if it's already there — second generation
   // from the same concept doesn't re-pay for Gemini.
   if (existingAnalysis && Object.keys(existingAnalysis).length > 0) {
-    console.log('[dispatch] polish32 reusing cached concept.metadata.analysis', {
+    console.info('[dispatch] polish32 reusing cached concept.metadata.analysis', {
       jobId,
       conceptId,
       analysisKeys: Object.keys(existingAnalysis),
@@ -556,7 +556,7 @@ async function dispatchPolish32Direct(input: {
     }
 
     // Load Gemini key from tool_connections.
-    console.log('[dispatch] polish32 loading Gemini key', { jobId, userId });
+    console.info('[dispatch] polish32 loading Gemini key', { jobId, userId });
     const geminiConn = await db.query.toolConnections.findFirst({
       where: and(
         eq(schema.toolConnections.userId, userId),
@@ -586,7 +586,7 @@ async function dispatchPolish32Direct(input: {
     }
 
     // Download concept file via the user's RLS'd supabase client.
-    console.log('[dispatch] polish32 downloading concept file', {
+    console.info('[dispatch] polish32 downloading concept file', {
       jobId,
       conceptId,
       storagePath: concept.fileUrl,
@@ -604,14 +604,14 @@ async function dispatchPolish32Direct(input: {
     const arrayBuffer = await blob.arrayBuffer();
     const base64 = Buffer.from(arrayBuffer).toString('base64');
     const mimeType = blob.type || 'application/octet-stream';
-    console.log('[dispatch] polish32 concept file downloaded', {
+    console.info('[dispatch] polish32 concept file downloaded', {
       jobId,
       bytes: arrayBuffer.byteLength,
       mimeType,
     });
 
     // Call Gemini Vision inline.
-    console.log('[dispatch] polish32 inline Gemini analysis start', { jobId, conceptId });
+    console.info('[dispatch] polish32 inline Gemini analysis start', { jobId, conceptId });
     let vision;
     try {
       vision = await callGeminiVision({
@@ -634,7 +634,7 @@ async function dispatchPolish32Direct(input: {
     }
     const rawAnalysis = (vision.json ?? {}) as Record<string, unknown>;
     const innerAnalysis = extractInnerVisionAnalysisLocal(rawAnalysis);
-    console.log('[dispatch] polish32 inline Gemini analysis complete', {
+    console.info('[dispatch] polish32 inline Gemini analysis complete', {
       jobId,
       analysisKeys: Object.keys(innerAnalysis),
       costUsd: vision.costUsd,
@@ -689,7 +689,7 @@ async function dispatchPolish32Direct(input: {
     return { ok: false, errorMessage: message };
   }
 
-  console.log('[dispatch] polish32 firing Inngest event', {
+  console.info('[dispatch] polish32 firing Inngest event', {
     jobId,
     eventName: 'generation/polish32-vidlab-variations.requested',
   });
@@ -700,7 +700,7 @@ async function dispatchPolish32Direct(input: {
       data: { jobId, userId, mode },
     });
     inngestEventIds = result.ids ?? [];
-    console.log('[dispatch] polish32 Inngest event sent', {
+    console.info('[dispatch] polish32 Inngest event sent', {
       jobId,
       inngestEventIds,
     });

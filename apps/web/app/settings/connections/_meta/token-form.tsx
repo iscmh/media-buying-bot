@@ -20,8 +20,8 @@ function VerifyButton() {
  * Polish-31.0.83: FB Login for Business is now the primary connect
  * path. The CTA posts the user through /api/meta/connect which routes
  * them to Meta's config_id-driven OAuth dialog and returns a
- * non-expiring BISU token. The legacy /api/auth/meta/start one-click
- * path is kept as an advanced fallback.
+ * non-expiring BISU token. Polish-31.0.97 retired the legacy
+ * /api/auth/meta/start one-click path (pre-dates FB Login for Business).
  *
  * `oauthEnabled` gates on META_APP_ID + META_APP_SECRET. When those
  * aren't set the paste-token path is the only working route.
@@ -141,9 +141,8 @@ export function MetaTokenPasteForm({
       {/* Polish-31.0.83: primary path is Connect with Facebook (FB
           Login for Business). The config_id on the server chooses
           scopes + ad-account tasks + token type (non-expiring BISU).
-          The legacy one-click Log in with Meta still exists at
-          /api/auth/meta/start and is surfaced as a secondary option
-          below. */}
+          Polish-31.0.97 retired the legacy /api/auth/meta/start one-
+          click fallback that predated this flow. */}
       {oauthEnabled && (
         <section className="bg-card mb-6 space-y-3 rounded-lg border p-6 text-sm leading-relaxed">
           {userModeEnabled && userModeIsDefault && (

@@ -105,6 +105,12 @@ export const META_FB_LOGIN_BUSINESS_SCOPES = [
   'ads_management',
   'ads_read',
   'business_management',
+  // Polish-31.0.97: Page scopes required for the video-ad launch flow.
+  // /me/accounts returns Page rows + per-Page access_token that the
+  // launcher attaches on createAdCreative (video_data.page_id). Reels
+  // and in-stream placements require a Page association on Meta's side.
+  'pages_show_list',
+  'pages_read_engagement',
 ] as const;
 
 /**

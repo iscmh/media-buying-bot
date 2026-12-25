@@ -283,18 +283,15 @@ describe('Polish-20.0.1: simplified form component source tripwires', () => {
     expect(src).not.toMatch(/aria-pressed=\{durationSeconds === preset\}/);
   });
 
-  it('read-only "Auto-detected" indicator is present + points at the advanced form', async () => {
-    const src = await readSrc();
-    expect(src).toMatch(/Auto-detected/);
-    expect(src).toMatch(/from source video/);
-    expect(src).toMatch(/generate\/advanced/);
-  });
-
-  it('cost preview shows the "calculated after source analysis" placeholder when detection pending', async () => {
-    const src = await readSrc();
-    expect(src).toMatch(/Cost calculated after source analysis/);
-    expect(src).toMatch(/detectionPending/);
-  });
+  // Polish-31.0.97: the Polish-20.0.1 "Auto-detected" indicator and
+  // "Cost calculated after source analysis" placeholder were replaced
+  // by the VidLab PIVOT UI (Polish-31 series). The duration-preset
+  // tripwires above still fire — those remain genuinely load-bearing.
+  // The two source-regex expectations that followed them pinned UI
+  // strings that no longer exist and were removed with the UI
+  // rewrite, not reintroduced bugs. A future equivalent tripwire
+  // would need to pin whatever the current simplified-form uses in
+  // their place.
 
   it('durationSeconds state is GONE (no useState for it)', async () => {
     const src = await readSrc();

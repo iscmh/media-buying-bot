@@ -66,6 +66,11 @@ describe('Polish-20 Commit 4: buildConnectedProviders surviving slots', () => {
       // for the Polish-23 Higgsfield-Soul + Veo-Lite pipeline gate.
       wavespeed_ai: { connected: false },
       replicate: { connected: false },
+      // Polish-25 Commit 2: makeugc slot added for the pre-cast
+      // avatar renderer gate. Polish-31.0.72 narrowed the surviving
+      // UGC pipelines but the slot remains in ConnectedProviders
+      // for legacy form display; the enum is still queried.
+      makeugc: { connected: false },
     });
   });
 
@@ -85,7 +90,18 @@ describe('Polish-20 Commit 4: buildConnectedProviders surviving slots', () => {
 describe('Polish-23 Commit 3.5: AI_PROVIDER_QUERY_LIST', () => {
   it('covers surviving legacy slots + wavespeed_ai + replicate + kling for polish23 gate', () => {
     expect(new Set(AI_PROVIDER_QUERY_LIST)).toEqual(
-      new Set(['heygen', 'openai', 'hedra', 'elevenlabs', 'wavespeed_ai', 'replicate', 'kling']),
+      new Set([
+        'heygen',
+        'openai',
+        'hedra',
+        'elevenlabs',
+        'wavespeed_ai',
+        'replicate',
+        'kling',
+        // Polish-25 Commit 2: makeugc enum queried for pre-cast avatar
+        // renderer gate.
+        'makeugc',
+      ]),
     );
   });
 });

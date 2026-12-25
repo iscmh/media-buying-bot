@@ -30,6 +30,13 @@ import { tokenExpiryChecker } from './token-expiry-checker';
 import { cleanupErrorLog } from './cleanup-error-log';
 import { dailyTelegramSummary } from './daily-telegram-summary';
 import { weeklyTelegramRollup } from './weekly-telegram-rollup';
+// Polish-31.0.97: audit-log 12-month retention worker (implements the
+// claim in apps/web/lib/content/privacy.ts).
+import { auditLogRetention } from './audit-log-retention';
+// Polish-31.0.97: user-initiated account deletion (30d grace +
+// hard-delete + supabase auth delete). Implements the GDPR-style
+// "Hard-delete within 30 days of account deletion" privacy claim.
+import { accountDeletion } from './account-deletion';
 
 /**
  * Polish-19.2.1: explicit registry of every Inngest worker-listener
@@ -87,4 +94,8 @@ export const functions = [
   // 7 days — fires a Telegram ping so the operator reconnects before
   // Meta rejects the token mid-launch.
   metaTokenExpiryMonitor,
+  // Polish-31.0.97: audit log 12-month retention (monthly cron).
+  auditLogRetention,
+  // Polish-31.0.97: user-initiated account deletion.
+  accountDeletion,
 ];

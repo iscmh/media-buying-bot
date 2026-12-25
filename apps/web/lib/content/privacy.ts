@@ -24,8 +24,8 @@ export const PRIVACY_SECTIONS: PrivacySection[] = [
     heading: 'What we collect',
     body: [
       'Account information: your email address and (when you sign in with Google) the OAuth identifier Google returns. We use this to authenticate you and address transactional messages.',
-      "API keys you paste (Claude, Gemini, and any optional providers you enable): stored encrypted in Supabase Vault. We use them only to make API calls on your behalf, from server-side code you don't control. They are never sent to your browser after you save them, and we don't share them with any third party.",
-      'Meta credentials you paste (long-lived access token, selected Business Manager ID, selected ad account IDs, selected Page IDs, currency and timezone metadata Meta returns): stored encrypted. Used only to make Meta Graph API calls on your behalf. See the ToS for the details of what those calls do.',
+      "API keys you paste (Claude, OpenAI/Replicate/VidLab, and any optional providers you enable): stored encrypted in Supabase Vault. We use them only to make API calls on your behalf, from server-side code you don't control. They are never sent to your browser after you save them, and we don't share them with any third party.",
+      'Meta credentials (Business Integration System User tokens returned by Facebook Login for Business, or long-lived user access tokens returned by Facebook Login during the pre-App-Review window). Stored encrypted alongside the selected Business Manager ID, selected ad account IDs, selected Page IDs (and their per-Page access tokens, also stored encrypted), currency and timezone metadata Meta returns. Used only to make Meta Graph API calls on your behalf. See the ToS for the details of what those calls do.',
       'Concepts you upload (source ads, images, videos, headlines, primary text, offer URLs, niche tags): stored in Supabase Storage. Used to generate variants and, if you launch them, to send to Meta.',
       'Generated variants (images, videos, headlines, primary text) and the Meta objects created when you launch them (campaign IDs, ad set IDs, ad IDs, dry-run placeholders). Used to render your dashboard and to power the kill/scale automation.',
       'Ad performance data returned by Meta (spend, impressions, clicks, conversions, budgets, timestamps). Fetched on a polling cadence. Used to render your dashboard and to evaluate kill/scale rules.',
@@ -50,7 +50,7 @@ export const PRIVACY_SECTIONS: PrivacySection[] = [
   {
     heading: 'How we use it',
     body: [
-      'To orchestrate API calls to the providers you connected (Claude for copy, Gemini for vision, Meta for launches). Every call is initiated by an action you took or by a rule you configured.',
+      'To orchestrate API calls to the providers you connected (Claude for copy, OpenAI/Replicate/VidLab for image and video generation, Meta for launches). Every call is initiated by an action you took or by a rule you configured.',
       'To render your dashboard, run summaries, launched-ad tables, and pending-approval queues.',
       "To evaluate the kill/scale rules you configured. When the platform detects a rule condition, it either auto-executes (if you've opted in for a given rule) or records a pending approval you can act on from the web UI.",
       'To send transactional email (login links, security notices, and (if you enable it) daily P&L summaries) via the email provider that ships with your Supabase project.',
@@ -61,14 +61,14 @@ export const PRIVACY_SECTIONS: PrivacySection[] = [
     heading: 'How long we keep it',
     body: [
       'While your account is active: all the data above stays for as long as you have an account so the app keeps working. You can delete concepts and disconnect providers at any time from the app; those actions soft-delete the underlying rows and stop the platform from using them, but we keep the tombstone for 30 days for account recovery in case you deleted something by mistake.',
-      'After you delete your account: we hard-delete every row keyed to your user_id within 30 days of the deletion request. Audit-log entries are retained for 12 months in redacted form (user_id replaced with a random opaque identifier) so we can debug abuse or security incidents that surface after the fact. Encrypted API keys and Meta tokens are hard-deleted with everything else; they cannot be recovered.',
+      'After you request account deletion at Settings → Account: every Meta connection on your account is revoked immediately (the launcher and poller stop operating on your data within seconds). The hard delete runs 30 days later via a scheduled worker (packages/jobs/src/functions/account-deletion.ts) and sweeps every row keyed to your user id — concepts, generated creatives, generation jobs, launched ads, performance history, Meta connections, AI/tool connections, Telegram connection, user settings — and finally your Supabase Auth record. Audit-log entries survive in redacted form (user id detached; event data replaced with a {_redacted: true} sentinel by the monthly audit-log-retention worker at the 12-month boundary) so we can debug abuse or security incidents that surface after the fact. Encrypted API keys and Meta tokens are deleted alongside everything else; they cannot be recovered. Email denis@clicking.gg inside the 30-day grace window to cancel.',
     ],
   },
   {
     heading: 'Your rights',
     body: [
       'Export: you can request a machine-readable dump of every row keyed to your user_id. Ask via the contact channel below. Response within 14 days.',
-      'Delete account: request account deletion via the contact channel below or via /settings once we ship the in-app version. Hard delete within 30 days as described above.',
+      'Delete account: open Settings → Account and click "Delete my account." The flow revokes every Meta connection immediately, starts a 30-day grace window (cancel by emailing denis@clicking.gg), and then hard-deletes every row keyed to your user id, including your Supabase Auth record. See the Retention section for what is retained in redacted form.',
       "Revoke Meta access: revoke the OAuth grant from your Meta Business Manager or from the Meta Developer Console. That instantly breaks our ability to call Meta on your behalf, regardless of whether you've deleted the account here.",
       'Revoke provider keys: rotate any API key on the provider side (Anthropic, Google AI Studio, OpenAI, etc.). That instantly breaks our ability to spend on your behalf. Then remove the key from the app via Settings → Connections.',
     ],
@@ -84,8 +84,22 @@ export const PRIVACY_SECTIONS: PrivacySection[] = [
     heading: 'Where the data lives',
     body: [
       'The application database is Postgres hosted on Supabase (US region). The object store for concepts + generated variants is Supabase Storage (US region). Application code runs on Vercel (US region). Long-running jobs run on Inngest (US region).',
-      'When you make an ad-related request, the payload is sent to Meta (whatever region Meta serves that BM from) and to whichever AI provider you configured (Claude and Gemini currently, both US-hosted; optional providers may be elsewhere per their documentation).',
+      'When you make an ad-related request, the payload is sent to Meta (whatever region Meta serves that BM from) and to whichever AI provider you configured (Anthropic/Claude, OpenAI, Replicate and VidLab currently, all US-hosted; optional providers may be elsewhere per their documentation).',
       "If you're accessing the app from outside the US, your data is processed in the US by the systems above. If that's a blocker, don't sign up.",
+    ],
+  },
+  {
+    heading: 'Subprocessors',
+    body: [
+      'We rely on the following third-party processors to deliver the service. Each receives only the slice of data it needs; none of them is given a general right to use your content.',
+      'Supabase (Postgres + Storage + Auth + Vault) — stores your account, concepts, generated creatives, encrypted API keys and encrypted Meta tokens. US region.',
+      'Vercel — serves the web app + Next.js server actions. US region.',
+      'Inngest — runs long-lived background jobs (ad launching, performance polling, retention sweeps, account deletion). US region.',
+      'Sentry — error monitoring. Receives stack traces, URLs and the authenticated user id when something crashes; does not receive your ads, keys or Meta tokens.',
+      'Whop — billing. Receives the subscription event stream (status, plan tier, period) plus the email tied to your Whop account. Does not receive your ads, keys or Meta data.',
+      'Anthropic / OpenAI / Replicate / VidLab — AI providers you connect yourself. Receive the prompts, images and videos we send on your behalf when you kick off a generation. Billed to your own account with each provider (bring-your-own-key).',
+      'Meta Platforms, Inc. — the Marketing API endpoint we call on your behalf. Receives the campaign, ad set, ad and creative payloads needed to launch and poll your ads.',
+      'Telegram (optional) — if you connect the Telegram bot, your Telegram user id + the digest text we deliver you flow through Telegram. Opting out at /settings/connections/telegram ends the flow immediately.',
     ],
   },
   {

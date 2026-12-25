@@ -5,7 +5,22 @@ import { NextResponse, type NextRequest } from 'next/server';
 // routes — signup no longer gated by an application/invite flow.
 // `/` is still public but only serves a server-side redirect to
 // /login or /dashboard depending on auth state.
-const PUBLIC_PATHS = new Set(['/', '/signup', '/login', '/legal/tos', '/legal/privacy']);
+const PUBLIC_PATHS = new Set([
+  '/',
+  '/signup',
+  '/login',
+  '/legal/tos',
+  '/legal/privacy',
+  // Polish-31.0.94: short aliases that mirror the /legal/* originals
+  // so Meta Dashboard's "Privacy Policy URL" + "Terms of Service URL"
+  // fields can target the shorter canonical paths.
+  '/privacy',
+  '/terms',
+  // Polish-31.0.84: Meta data-deletion status page (public — user
+  // follows a URL from Meta after triggering the data-deletion
+  // webhook; no session cookie available).
+  '/data-deletion-status',
+]);
 
 const PUBLIC_PREFIXES = [
   '/api/auth',
