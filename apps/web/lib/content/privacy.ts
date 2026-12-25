@@ -34,6 +34,12 @@ export const PRIVACY_SECTIONS: PrivacySection[] = [
     ],
   },
   {
+    heading: 'Who operates Ads Bot',
+    body: [
+      'Ads Bot is operated by CLICKING SRL. All references to "we," "us," and "the operator" in this policy mean CLICKING SRL.',
+    ],
+  },
+  {
     heading: 'What we do NOT collect',
     body: [
       "We don't ask for your Meta password. We don't ask for your Google password. We don't require access to your personal Facebook profile beyond the scopes you granted your own Meta Developer App.",
@@ -116,10 +122,9 @@ export const PRIVACY_SECTIONS: PrivacySection[] = [
   {
     heading: 'Contact',
     body: [
-      "The fastest way to reach us is via the operator email on file at the domain hosting this app. If you're a user, that's the email address we replied to when you first signed up. For data-subject requests (export, delete), use the same channel and include your account email so we can identify the rows to act on.",
+      'Contact CLICKING SRL at denis@clicking.gg. For data-subject requests (export, delete), use that address and include your account email so we can identify the rows to act on. We respond within 14 days.',
     ],
   },
 ];
 
-export const PRIVACY_DISCLOSURE_BANNER =
-  "This is the operator-drafted policy. It reflects how the platform actually works today. Formal legal review is scheduled before we open paid tiers; substance won't change, wording may.";
+export const PRIVACY_DISCLOSURE_BANNER = '';

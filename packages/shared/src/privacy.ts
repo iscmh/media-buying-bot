@@ -7,4 +7,4 @@
  * Format: ISO date, letter-suffix if multiple revisions land the same
  * day (e.g. `2026-07-28b`).
  */
-export const PRIVACY_VERSION = '2026-07-28';
+export const PRIVACY_VERSION = '2026-12-25';

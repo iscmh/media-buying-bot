@@ -17,7 +17,7 @@ export const TOS_SECTIONS: TosSection[] = [
   {
     heading: 'What this platform does',
     body: [
-      'Ads Bot automates Meta ad creative generation, launch, kill, and scale on behalf of customers running paid acquisition campaigns. You provide your own Meta Business Manager and your own AI UGC provider. We orchestrate the API calls and apply your kill/scale rules.',
+      'Ads Bot is operated by CLICKING SRL ("we," "us," "the operator"). It automates Meta ad creative generation, launch, kill, and scale on behalf of customers running paid acquisition campaigns. You provide your own Meta Business Manager and connect the AI providers the platform uses. We orchestrate the API calls and apply your kill/scale rules.',
     ],
   },
   {
@@ -49,7 +49,7 @@ export const TOS_SECTIONS: TosSection[] = [
   {
     heading: 'No warranty on Meta API or AI provider availability',
     body: [
-      "Meta changes its Marketing API on a quarterly basis and occasionally without notice. AI UGC providers (Arcads, HeyGen, Creatify) change pricing, models, and rate limits at their own discretion. The platform may experience reduced functionality, broken features, or temporary outages as a result. We will work to keep things working but we cannot guarantee any specific provider's behavior at any specific time.",
+      "Meta changes its Marketing API on a quarterly basis and occasionally without notice. The AI providers the platform uses change pricing, models, and rate limits at their own discretion. The platform may experience reduced functionality, broken features, or temporary outages as a result. We will work to keep things working but we cannot guarantee any specific provider's behavior at any specific time.",
     ],
   },
   {
@@ -67,10 +67,15 @@ export const TOS_SECTIONS: TosSection[] = [
   {
     heading: 'Changes to these terms',
     body: [
-      'These terms are platform v1. They will be reviewed by counsel before paid tiers launch. We will bump the version date at the top when meaningful changes are made and require re-acceptance from existing users. You will see this re-acceptance flow on your next login after a bump. If you find a problem with these terms or have a question, message the platform operator on Telegram.',
+      'We will bump the version date at the top when meaningful changes are made and require re-acceptance from existing users. You will see this re-acceptance flow on your next login after a bump.',
+    ],
+  },
+  {
+    heading: 'Contact',
+    body: [
+      'Contact CLICKING SRL at denis@clicking.gg for questions about these terms, support, or any other matter related to Ads Bot.',
     ],
   },
 ];
 
-export const TOS_DISCLOSURE_BANNER =
-  'These terms are platform v1. Counsel review comes before paid tiers launch. Found a problem? Message the platform operator on Telegram.';
+export const TOS_DISCLOSURE_BANNER = '';

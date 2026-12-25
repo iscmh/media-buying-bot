@@ -15,7 +15,7 @@ export default function ToSPage() {
       <header className="mb-6">
         <h1 className="text-4xl font-bold">Terms of Service</h1>
         <p className="text-muted-foreground mt-2 text-sm">
-          Version {TOS_VERSION}. {TOS_DISCLOSURE_BANNER}
+          Last updated {TOS_VERSION}.{TOS_DISCLOSURE_BANNER ? ` ${TOS_DISCLOSURE_BANNER}` : ''}
         </p>
       </header>
 

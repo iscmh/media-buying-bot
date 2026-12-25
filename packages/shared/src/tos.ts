@@ -7,4 +7,4 @@
  * Rule: bump on any user-visible content change. Use ISO date suffixed with
  * a letter if multiple revisions land on the same day (e.g. 2025-05-01b).
  */
-export const TOS_VERSION = '2025-05-01';
+export const TOS_VERSION = '2026-12-25';

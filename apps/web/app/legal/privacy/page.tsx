@@ -20,7 +20,8 @@ export default function PrivacyPage() {
       <header className="mb-6">
         <h1 className="text-fg text-4xl font-bold">Privacy Policy</h1>
         <p className="text-fg-muted mt-2 text-sm">
-          Version {PRIVACY_VERSION}. {PRIVACY_DISCLOSURE_BANNER}
+          Last updated {PRIVACY_VERSION}.
+          {PRIVACY_DISCLOSURE_BANNER ? ` ${PRIVACY_DISCLOSURE_BANNER}` : ''}
         </p>
       </header>
 
