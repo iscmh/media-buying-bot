@@ -1,12 +1,19 @@
 /**
- * Onboarding state derivation:
+ * Onboarding state derivation (Polish-29.0.8 Commit 117 — chain trimmed
+ * to tos → risk; the `meta` + `telegram` + `keys` steps were removed
+ * when the default video generation path became credit-backed Seedance,
+ * so new signups can generate before connecting anything).
+ *
  *   - Fresh user → nextStep = 'tos', everything incomplete.
  *   - tos_accepted_at + matching version → tos complete, nextStep = 'risk'.
  *   - Stale tos_version → tos still incomplete (forced re-acceptance).
  *   - audit_log risk_education_acknowledged → risk complete.
- *   - meta_connections active → meta complete.
- *   - telegram_connections active → telegram complete.
- *   - All four → nextStep = null.
+ *   - Both complete → nextStep = null.
+ *
+ * Polish-31.0.98: baseline aligned to the current 2-key `completed`
+ * shape returned by `getOnboardingState` (previously still asserted
+ * the pre-29.0.8 4-key shape, which failed the moment
+ * TEST_DATABASE_URL was set). No production code touched.
  *
  * Skip-if-unavailable.
  */
@@ -49,8 +56,6 @@ describe.skipIf(skip)('Onboarding state derivation', () => {
     expect(state.completed).toEqual({
       tos: false,
       risk: false,
-      meta: false,
-      telegram: false,
     });
   });
 
@@ -76,7 +81,7 @@ describe.skipIf(skip)('Onboarding state derivation', () => {
     expect(state.nextStep).toBe('tos');
   });
 
-  it('all four steps complete → nextStep is null', async () => {
+  it('both steps complete → nextStep is null', async () => {
     const db = getDb();
     // tos
     await db
@@ -89,28 +94,11 @@ describe.skipIf(skip)('Onboarding state derivation', () => {
       eventType: 'risk_education_acknowledged',
       eventData: { test: true },
     });
-    // meta
-    await db.insert(schema.metaConnections).values({
-      userId,
-      status: 'active',
-      connectionMethod: 'byok',
-      businessManagerId: 'bm_test',
-      adAccountIds: ['act_test'],
-    });
-    // telegram
-    await db.insert(schema.telegramConnections).values({
-      userId,
-      status: 'active',
-      tgChatId: 'chat_test',
-      linkedAt: new Date(),
-    });
 
     const state = await getOnboardingState(userId);
     expect(state.completed).toEqual({
       tos: true,
       risk: true,
-      meta: true,
-      telegram: true,
     });
     expect(state.nextStep).toBeNull();
   });

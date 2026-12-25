@@ -72,9 +72,11 @@ export default async function AdminReviewerAccountPage() {
             </li>
           </ol>
           <p className="text-fg mt-3">
-            The reviewer FB account also needs to be in <code>META_USER_OAUTH_ALLOWLIST</code> if
-            the deploy is running in USER mode. Both steps are documented in{' '}
-            <code>docs/APP_REVIEW_PACKAGE.md</code>.
+            If the deploy is running in USER mode, the newly-created user&apos;s{' '}
+            <strong>Supabase user id</strong> (printed after provisioning below) must also be added
+            to <code>META_USER_OAUTH_ALLOWLIST</code> on Vercel — the allowlist gates on{' '}
+            <code>auth.uid()</code>, not on the reviewer&apos;s Facebook account. Both steps are
+            documented in <code>docs/APP_REVIEW_PACKAGE.md</code>.
           </p>
         </CardContent>
       </Card>

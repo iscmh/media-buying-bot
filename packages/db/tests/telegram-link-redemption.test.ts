@@ -40,25 +40,24 @@ describe.skipIf(skip)('Telegram link redemption', () => {
   });
 
   async function seedCode(code: string, generatedAt: Date) {
+    // Polish-31.0.98: the earlier version used onConflictDoUpdate
+    // targeting userId, but telegram_connections.user_id has no
+    // unique constraint (only (id) PK + (link_code) UNIQUE), so the
+    // ON CONFLICT clause failed at runtime once TEST_DATABASE_URL
+    // was actually set. Delete-then-insert gives the same per-user
+    // "one pending code" test fixture shape without relying on an
+    // unenforced constraint. Production code never calls this
+    // helper.
     const db = getDb();
     await db
-      .insert(schema.telegramConnections)
-      .values({
-        userId: testUserId,
-        linkCode: code,
-        linkCodeGeneratedAt: generatedAt,
-        status: 'pending',
-      })
-      .onConflictDoUpdate({
-        target: schema.telegramConnections.userId,
-        set: {
-          linkCode: code,
-          linkCodeGeneratedAt: generatedAt,
-          status: 'pending',
-          tgChatId: null,
-          linkedAt: null,
-        },
-      });
+      .delete(schema.telegramConnections)
+      .where(eq(schema.telegramConnections.userId, testUserId));
+    await db.insert(schema.telegramConnections).values({
+      userId: testUserId,
+      linkCode: code,
+      linkCodeGeneratedAt: generatedAt,
+      status: 'pending',
+    });
   }
 
   it('redeems a fresh pending code', async () => {
