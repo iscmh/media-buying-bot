@@ -49,6 +49,12 @@ const nextConfig = {
     serverComponentsExternalPackages: ['@ffmpeg-installer/ffmpeg'],
   },
   transpilePackages: ['@mbb/shared', '@mbb/db', '@mbb/jobs', '@mbb/meta-api', '@mbb/ai-providers'],
+  async redirects() {
+    return [
+      { source: '/privacy', destination: '/legal/privacy', permanent: true },
+      { source: '/terms', destination: '/legal/tos', permanent: true },
+    ];
+  },
   eslint: {
     ignoreDuringBuilds: false,
   },
